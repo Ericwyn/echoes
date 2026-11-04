@@ -22,6 +22,10 @@ const _playerQuitTimeout = Duration(seconds: 15);
 const _windowDestroyTimeout = Duration(seconds: 8);
 const _watcherStableResetDelay = Duration(seconds: 30);
 const _watcherReconnectMaximumAttempt = 6;
+// Tray hosts briefly restart across session lock/unlock on GNOME-based
+// desktops. Wait before un-hiding a background window so a transient host
+// flicker does not pop the window back into view.
+const _trayHostLossRestoreGrace = Duration(seconds: 10);
 
 /// Owns desktop window/tray lifetime only. Playback remains in PlayerNotifier.
 class DesktopLifecycleService with WindowListener, TrayListener {
@@ -39,6 +43,7 @@ class DesktopLifecycleService with WindowListener, TrayListener {
   StreamSubscription<DBusNameOwnerChangedEvent>? _watcherSubscription;
   Timer? _watcherReconnectTimer;
   Timer? _watcherStableTimer;
+  Timer? _trayHostLossRestoreTimer;
   final StatusNotifierHostTracker _statusNotifierHostTracker =
       StatusNotifierHostTracker();
   bool _initialized = false;
@@ -251,9 +256,31 @@ class DesktopLifecycleService with WindowListener, TrayListener {
       );
     }
 
-    if (_windowHidden && !_exitRequested) unawaited(showWindow());
+    _scheduleHiddenWindowRestoreAfterTrayLoss();
     Logger.warnWithTag('DESKTOP', 'tray watcher monitor failed', error);
     _scheduleWatcherReconnect();
+  }
+
+  void _scheduleHiddenWindowRestoreAfterTrayLoss() {
+    if (_exitRequested || !_windowHidden) return;
+    if (_trayHostLossRestoreTimer != null) return;
+    _trayHostLossRestoreTimer = Timer(_trayHostLossRestoreGrace, () {
+      _trayHostLossRestoreTimer = null;
+      // Only recover the window if the tray host is still gone. A lock/unlock
+      // cycle restarts the host within the grace period and cancels this.
+      if (_exitRequested || !_windowHidden) return;
+      if (_statusNotifierHostTracker.hasHost) return;
+      Logger.warnWithTag(
+        'DESKTOP',
+        'tray host still missing; restoring hidden window',
+      );
+      unawaited(showWindow());
+    });
+  }
+
+  void _cancelHiddenWindowRestore() {
+    _trayHostLossRestoreTimer?.cancel();
+    _trayHostLossRestoreTimer = null;
   }
 
   void _scheduleWatcherReconnect() {
@@ -303,16 +330,17 @@ class DesktopLifecycleService with WindowListener, TrayListener {
 
     if (!_statusNotifierHostTracker.hasHost) {
       _trayAvailable = false;
-      if (_windowHidden && !_exitRequested) {
-        unawaited(showWindow());
-      }
+      _scheduleHiddenWindowRestoreAfterTrayLoss();
       Logger.warnWithTag(
         'DESKTOP',
-        'tray host disappeared; restored window if it was hidden',
+        'tray host disappeared; waiting before restoring any hidden window',
       );
       return;
     }
 
+    // The host is back. Cancel any pending restore so a lock/unlock flicker
+    // leaves a background window hidden.
+    _cancelHiddenWindowRestore();
     if (!wasAvailable) {
       _trayAvailable = false;
       unawaited(_restoreTrayRegistrationAfterHostAppeared());
@@ -367,6 +395,7 @@ class DesktopLifecycleService with WindowListener, TrayListener {
   );
 
   Future<void> showWindow() async {
+    _cancelHiddenWindowRestore();
     await showWindowWithBestEffortFocus(
       show: windowManager.show,
       focus: windowManager.focus,
@@ -399,6 +428,7 @@ class DesktopLifecycleService with WindowListener, TrayListener {
     _watcherReconnectTimer = null;
     _watcherStableTimer?.cancel();
     _watcherStableTimer = null;
+    _cancelHiddenWindowRestore();
     ++_watcherGeneration;
 
     // Remove the tray affordance before the slower persistence/player
