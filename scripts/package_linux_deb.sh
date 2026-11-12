@@ -72,6 +72,8 @@ install -m 0644 "$desktop_file" \
 install -m 0644 "$icon_file" \
   "$package_root/usr/share/icons/hicolor/192x192/apps/echoes.png"
 
+# media_kit dynamically loads libmpv.so.2 or libmpv.so.1. Prefer the newer
+# runtime while keeping packages installable on Ubuntu 22.04.
 cat > "$package_root/DEBIAN/control" <<EOF
 Package: echoes
 Version: $version
@@ -79,7 +81,7 @@ Section: sound
 Priority: optional
 Architecture: $architecture
 Maintainer: Echoes Project
-Depends: libgtk-3-0, libayatana-appindicator3-1, libmpv1
+Depends: libgtk-3-0, libayatana-appindicator3-1, libmpv2 | libmpv1
 Description: Cross-platform music player
  Echoes is a Flutter music player for Android and Linux.
 EOF
