@@ -124,8 +124,12 @@ static FlMethodResponse* set_icon(TrayManagerPlugin* self, FlValue* args) {
     menu = gtk_menu_new();
 
   if (!indicator) {
+    // New Ayatana releases deprecate this constructor, but it remains the
+    // common API supported by both Ayatana and legacy libappindicator builds.
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     indicator = app_indicator_new(id, icon_path,
                                   APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+    G_GNUC_END_IGNORE_DEPRECATIONS
 
     // 0.5.90 has no primary activation signal, but newer libraries can
     // forward a tray-host activation (including GNOME double-click) to Dart.

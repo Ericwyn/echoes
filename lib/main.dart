@@ -10,6 +10,7 @@ import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'app.dart';
 import 'core/constants/app_identity.dart';
+import 'core/storage/app_storage.dart';
 import 'core/design/echo_design.dart';
 import 'core/design/layout/echo_desktop_metrics.dart';
 import 'core/services/background_playback_advisor.dart';
@@ -24,6 +25,27 @@ void main() {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
+      try {
+        await AppStorage.initialize();
+      } catch (error) {
+        // Never create an empty database or overwrite settings after a failed
+        // migration. Leave legacy data untouched and make the failure visible.
+        runApp(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: SelectableText(
+                    '无法初始化或迁移应用数据。旧数据已保留，请关闭其他 Echoes 实例后重试。\n$error',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        return;
+      }
       await Logger.initializePlaybackLogs();
       WidgetsBinding.instance.addObserver(_PlaybackLifecycleObserver());
       final isDesktopMediaKitPlatform =

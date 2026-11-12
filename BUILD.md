@@ -149,3 +149,30 @@ ECHO_DISABLE_IMPELLER=1 build/linux/x64/release/bundle/echoes
 - Android APK 无法覆盖安装时，分别核对包名、签名证书以及实际 `versionCode`；尤其注意拆分包的 ABI 版本码偏移。
 
 参考：[Flutter Android 发布文档](https://docs.flutter.dev/deployment/android)、[Flutter Linux 构建文档](https://docs.flutter.dev/platform-integration/linux/building)。
+
+## Desktop data directory (2.1.0+)
+
+Persistent desktop data is independent of the executable/install directory:
+
+- Linux: `$XDG_CONFIG_HOME/echoes`, defaulting to `~/.config/echoes`.
+- Windows: `%APPDATA%\echoes`, normally
+  `C:\Users\<user>\AppData\Roaming\echoes`.
+
+This directory contains `db.sqlite`, `shared_preferences.json` (including
+playback/session, appearance and window settings), and `playback_logs/`.
+Android and browser storage are unchanged. Downloaded music and disposable audio
+caches keep their existing locations so stored file paths remain valid.
+
+Before accessing any of these stores, startup automatically migrates the legacy
+`Documents/db.sqlite` and the platform's former application-support preferences
+and playback logs. SQLite is migrated using a consistent snapshot, including
+committed WAL data. Existing destination files are never overwritten. Originals
+are retained for rollback; a `.migration-v1-complete` marker prevents old data
+from being imported again on later launches. An interrupted migration retries
+missing files on the next startup. A migration error stops normal startup with
+an error message rather than silently opening an empty database. Close old
+Echoes instances before upgrading, and do not run the old and new versions
+concurrently after migration.
+
+For backups, exit Echoes and copy the entire configuration directory. It may
+contain server connection details; treat backups as private data.

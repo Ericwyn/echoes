@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:path_provider/path_provider.dart';
+import '../storage/app_storage_native.dart';
 
 /// Bounded, serialized diagnostic writes. Playback never waits on disk I/O.
 class PlaybackLogStore {
@@ -19,7 +19,7 @@ class PlaybackLogStore {
   Future<void> _writes = Future<void>.value();
 
   static Future<PlaybackLogStore> open() async {
-    final root = await getApplicationSupportDirectory();
+    final root = await AppStorage.getConfigDirectory();
     final store = PlaybackLogStore(Directory('${root.path}/playback_logs'));
     await store.directory.create(recursive: true);
     return store;
