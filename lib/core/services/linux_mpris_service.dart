@@ -15,6 +15,11 @@ const _mprisBusName = 'org.mpris.MediaPlayer2.echoes';
 const _mprisObjectPath = '/org/mpris/MediaPlayer2';
 const _mprisNoTrackPath = '/org/mpris/MediaPlayer2/TrackList/NoTrack';
 
+// MPRIS describes session capabilities, not the UI play button's temporary
+// enabled state. GNOME removes the media card when CanPlay becomes false, so
+// retain it while a selected track is changing source, loading or buffering.
+bool _mprisCanPlay(PlaybackSnapshot snapshot) => snapshot.songId != null;
+
 typedef LinuxMprisArtworkResolver =
     Future<Uri?> Function(PlaybackSnapshot snapshot);
 
@@ -214,7 +219,7 @@ class LinuxMprisService {
     'MaximumRate': const DBusDouble(1),
     'CanGoNext': DBusBoolean(_snapshot.canGoNext),
     'CanGoPrevious': DBusBoolean(_snapshot.canGoPrevious),
-    'CanPlay': DBusBoolean(_snapshot.canPlay),
+    'CanPlay': DBusBoolean(_mprisCanPlay(_snapshot)),
     'CanPause': DBusBoolean(_snapshot.canPause || _snapshot.playbackRequested),
     'CanSeek': DBusBoolean(_snapshot.canSeek),
     'CanControl': const DBusBoolean(true),
@@ -348,8 +353,9 @@ class _MprisObject extends DBusObject {
     if (oldCapabilities['CanGoPrevious'] != next.canGoPrevious) {
       changed['CanGoPrevious'] = DBusBoolean(next.canGoPrevious);
     }
-    if (oldCapabilities['CanPlay'] != next.canPlay) {
-      changed['CanPlay'] = DBusBoolean(next.canPlay);
+    final canPlay = _mprisCanPlay(next);
+    if (oldCapabilities['CanPlay'] != canPlay) {
+      changed['CanPlay'] = DBusBoolean(canPlay);
     }
     final canPause = next.canPause || next.playbackRequested;
     if (oldCapabilities['CanPause'] != canPause) {
@@ -374,7 +380,7 @@ class _MprisObject extends DBusObject {
       <String, bool>{
         'CanGoNext': snapshot.canGoNext,
         'CanGoPrevious': snapshot.canGoPrevious,
-        'CanPlay': snapshot.canPlay,
+        'CanPlay': _mprisCanPlay(snapshot),
         'CanPause': snapshot.canPause || snapshot.playbackRequested,
         'CanSeek': snapshot.canSeek,
       };

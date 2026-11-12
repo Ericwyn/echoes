@@ -6,7 +6,7 @@ import 'package:echoes/data/models/song.dart';
 import 'package:echoes/providers/player/playback_contract.dart';
 import 'package:echoes/providers/player/player_state.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:just_audio/just_audio.dart' show LoopMode;
+import 'package:just_audio/just_audio.dart' show LoopMode, ProcessingState;
 
 const _busName = 'org.mpris.MediaPlayer2.echoes';
 const _objectPath = '/org/mpris/MediaPlayer2';
@@ -63,6 +63,166 @@ void main() {
       }
     },
   );
+
+  for (final playbackRequested in <bool>[true, false]) {
+    test(
+      'keeps MPRIS CanPlay stable while ${playbackRequested ? 'playing' : 'paused'} tracks change and buffer',
+      () async {
+        final firstSong = Song(id: 'first', title: 'First song');
+        final secondSong = Song(id: 'second', title: 'Second song');
+        final first = PlayerState(
+          currentSong: firstSong,
+          queue: <Song>[firstSong, secondSong],
+          isPlaying: playbackRequested,
+          processingState: ProcessingState.ready,
+          duration: const Duration(minutes: 3),
+        );
+        final second = first.copyWith(
+          currentSong: secondSong,
+          currentIndex: 1,
+          position: Duration.zero,
+        );
+        PlaybackSnapshot snapshot(PlayerState state) =>
+            PlaybackSnapshot.fromState(
+              state,
+              playbackRequested: playbackRequested,
+            );
+
+        final service = LinuxMprisService(
+          commands: _RecordingPlaybackCommands(),
+        );
+        final client = DBusClient.session();
+        await service.updateSnapshot(snapshot(first));
+        await service.start();
+        final changes = <Map<String, DBusValue>>[];
+        final subscription =
+            DBusSignalStream(
+              client,
+              sender: _busName,
+              interface: _propertiesInterface,
+              name: 'PropertiesChanged',
+              path: DBusObjectPath(_objectPath),
+              signature: DBusSignature('sa{sv}as'),
+            ).listen((signal) {
+              if (signal.values[0].asString() == _playerInterface) {
+                changes.add(signal.values[1].asStringVariantDict());
+              }
+            });
+
+        try {
+          await pumpEventQueue();
+          expect(
+            (await _getPlayerProperties(client))['CanPlay']!.asBoolean(),
+            isTrue,
+          );
+          changes.clear();
+          for (final state in <PlayerState>[
+            first.copyWith(isChangingSource: true, isPlaying: false),
+            second.copyWith(
+              processingState: ProcessingState.loading,
+              isPlaying: false,
+            ),
+            second.copyWith(
+              processingState: ProcessingState.buffering,
+              isPlaying: false,
+            ),
+            second,
+          ]) {
+            final next = snapshot(state);
+            if (state.isLoading) {
+              // UI play-button disabling is independent of MPRIS availability.
+              expect(next.canPlay, isFalse);
+            }
+            await service.updateSnapshot(next);
+            final properties = await _getPlayerProperties(client);
+            expect(properties['CanPlay']!.asBoolean(), isTrue);
+            expect(
+              properties['PlaybackStatus']!.asString(),
+              playbackRequested ? 'Playing' : 'Paused',
+            );
+            expect(
+              properties['Metadata']!
+                  .asStringVariantDict()['xesam:title']!
+                  .asString(),
+              state.currentSong!.title,
+            );
+          }
+          await pumpEventQueue();
+          expect(
+            changes.any((change) => change.containsKey('Metadata')),
+            isTrue,
+          );
+          expect(
+            changes.where((change) => change.containsKey('CanPlay')),
+            isEmpty,
+          );
+
+          // Real removal must still hide an unavailable player, and returning
+          // from an empty session must publish the inverse capability change.
+          await service.updateSnapshot(
+            PlaybackSnapshot.fromState(PlayerState()),
+          );
+          final empty = await _getPlayerProperties(client);
+          expect(empty['CanPlay']!.asBoolean(), isFalse);
+          expect(empty['Metadata']!.asStringVariantDict(), isEmpty);
+          expect(empty['PlaybackStatus']!.asString(), 'Stopped');
+          await service.updateSnapshot(snapshot(second));
+          expect(
+            (await _getPlayerProperties(client))['CanPlay']!.asBoolean(),
+            isTrue,
+          );
+          await pumpEventQueue();
+          expect(
+            changes
+                .where((change) => change.containsKey('CanPlay'))
+                .map((change) => change['CanPlay']!.asBoolean()),
+            <bool>[false, true],
+          );
+        } finally {
+          await subscription.cancel();
+          await client.close();
+          await service.dispose();
+        }
+      },
+    );
+  }
+
+  test('publishes MPRIS CanPlay when starting with a loading track', () async {
+    final loading = PlaybackSnapshot.fromState(
+      PlayerState(
+        currentSong: Song(id: 'loading', title: 'Loading song'),
+        processingState: ProcessingState.loading,
+      ),
+      playbackRequested: true,
+    );
+    expect(loading.canPlay, isFalse);
+    final service = LinuxMprisService(commands: _RecordingPlaybackCommands());
+    final client = DBusClient.session();
+    await service.updateSnapshot(loading);
+    await service.start();
+    try {
+      final properties = await _getPlayerProperties(client);
+      expect(properties['CanPlay']!.asBoolean(), isTrue);
+      expect(properties['PlaybackStatus']!.asString(), 'Playing');
+    } finally {
+      await client.close();
+      await service.dispose();
+    }
+  });
+
+  test('does not advertise MPRIS CanPlay before a track is selected', () async {
+    final service = LinuxMprisService(commands: _RecordingPlaybackCommands());
+    final client = DBusClient.session();
+    await service.start();
+    try {
+      final properties = await _getPlayerProperties(client);
+      expect(properties['CanPlay']!.asBoolean(), isFalse);
+      expect(properties['Metadata']!.asStringVariantDict(), isEmpty);
+    } finally {
+      await client.close();
+      await service.dispose();
+    }
+  });
 
   test('reports repeat mode independently from shuffle', () async {
     final service = LinuxMprisService(commands: _RecordingPlaybackCommands());
