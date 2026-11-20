@@ -563,6 +563,55 @@ void main() {
   );
 
   playbackTest(
+    'Android follows the audible track when a sequence event runs ahead',
+    (tester) async {
+      final songs = await createNativeCacheFixture(tester);
+      final playlist = source as audio.ConcatenatingAudioSource;
+      // A transient sequence event claims index 1 while ExoPlayer still
+      // plays index 0, as seen when two auto-advances arrive 42 ms apart.
+      sequences.add(
+        audio.SequenceState(
+          playlist.sequence,
+          1,
+          [0, 1, 2],
+          false,
+          audio.LoopMode.off,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      // The queue refresh sees the real cursor and moves Dart back.
+      expect(container.read(playerProvider).currentSong?.id, songs[0].id);
+      expect(loads, 1);
+      List<String> nativeEntries() => playlist.children
+          .cast<audio.IndexedAudioSource>()
+          .map((s) => (s.tag as AndroidNativeQueueTrack).entryId)
+          .toList();
+      final ids = container.read(playerProvider).queueEntryIds;
+      expect(nativeEntries(), ids.take(3).toList());
+
+      // Later native transitions are still adopted instead of ignored.
+      nativeIndex = 1;
+      sequences.add(
+        audio.SequenceState(
+          playlist.sequence,
+          nativeIndex,
+          [0, 1, 2],
+          false,
+          audio.LoopMode.off,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(container.read(playerProvider).currentSong?.id, songs[1].id);
+      expect(loads, 1);
+      final entries = nativeEntries();
+      expect(entries.toSet().length, entries.length);
+      expect(entries.contains(ids[1]), isTrue);
+    },
+  );
+
+  playbackTest(
     'Android repeat one removes native lookahead without reloading',
     (tester) async {
       await createNativeCacheFixture(tester);

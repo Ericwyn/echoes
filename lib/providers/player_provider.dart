@@ -142,6 +142,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   StreamSubscription<SequenceState?>? _androidNativeSequenceSubscription;
   bool _androidNativeQueueUpdating = false;
   bool _androidNativeQueueDirty = false;
+  // Removing entries before the native cursor shifts native indexes, but
+  // just_audio publishes the shorter sequence before the native index catches
+  // up. Sequence events in that window point one or more tracks too far ahead.
+  bool _androidNativeQueueTrimming = false;
   DateTime? _androidNativeQueueLastCheck;
   LoopMode _nativeLoopMode = LoopMode.off;
   Future<void> _playbackModeMutationTail = Future<void>.value();
@@ -4369,13 +4373,21 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         identical(track, _androidCurrentTrack)) {
       return;
     }
+    if (_androidNativeQueueTrimming) return;
     final tracks = playlist.children
         .cast<IndexedAudioSource>()
         .map((source) => source.tag as AndroidNativeQueueTrack)
         .toList();
     final fromIndex = tracks.indexOf(_androidCurrentTrack!);
     final toIndex = tracks.indexOf(track);
-    if (fromIndex < 0 || toIndex <= fromIndex) return;
+    if (toIndex < 0) return;
+    if (fromIndex < 0 || toIndex < fromIndex) {
+      // The native cursor is not ahead of the Dart selection. Follow the
+      // audible track instead of ignoring every later native transition.
+      _resyncAndroidNativeTrack(track, reason: 'sequence');
+      return;
+    }
+    if (toIndex == fromIndex) return;
     final advanced = tracks.sublist(fromIndex + 1, toIndex + 1);
     final expected = androidNativeUpcomingEntries(
       state.playbackQueue,
@@ -4413,6 +4425,54 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       }
       return;
     }
+    _adoptAndroidNativeTrack(
+      track,
+      completedBefore: advanced.take(advanced.length - 1).toList(),
+      previousCompleted: true,
+    );
+  }
+
+  /// Makes Dart follow the track the native player is actually playing.
+  void _resyncAndroidNativeTrack(
+    AndroidNativeQueueTrack track, {
+    required String reason,
+  }) {
+    final nativeIndex = state.playbackQueue.indexOfEntry(track.entryId);
+    Logger.warnWithTag(
+      'PLAYBACK',
+      'native_queue_desync reason=$reason dart=${state.currentEntryId} '
+          'native=${track.entryId} nativeQueueIndex=$nativeIndex',
+    );
+    if (nativeIndex >= 0) {
+      _adoptAndroidNativeTrack(
+        track,
+        completedBefore: const [],
+        previousCompleted: false,
+      );
+      return;
+    }
+    // The audible occurrence left the app queue; reload the visible selection.
+    final index = state.currentIndex;
+    if (index < 0 || index >= state.queue.length) {
+      unawaited(stop());
+      return;
+    }
+    unawaited(
+      playSong(
+        state.queue[index],
+        queue: state.queue,
+        index: index,
+        autoPlay: _playbackRequested,
+      ),
+    );
+  }
+
+  void _adoptAndroidNativeTrack(
+    AndroidNativeQueueTrack track, {
+    required List<AndroidNativeQueueTrack> completedBefore,
+    required bool previousCompleted,
+  }) {
+    final player = _audioPlayer!;
     final previousSong = state.currentSong;
     final song = state.playbackQueue.entries[track.entryId]!.song;
     _androidCurrentTrack = track;
@@ -4463,12 +4523,12 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           'entry=${track.entryId} session=$_playDebugSession generation=$_sourceGeneration '
           'index=${state.currentIndex} source=${track.source.name}',
     );
-    if (previousSong != null && !previousSong.isPreview) {
+    if (previousCompleted && previousSong != null && !previousSong.isPreview) {
       unawaited(_scrobble(previousSong.id, submission: true));
     }
     // Dart may receive the latest cursor after more than one native handoff.
     // Acknowledge intermediate completions instead of replaying those tracks.
-    for (final completed in advanced.take(advanced.length - 1)) {
+    for (final completed in completedBefore) {
       final completedSong =
           state.playbackQueue.entries[completed.entryId]!.song;
       if (!completedSong.isPreview) {
@@ -4566,6 +4626,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       if (!ownsQueue()) return;
       var index = player.currentIndex ?? 0;
       if (index < 0 || index >= playlist.children.length) return;
+      final nativeTrack = (playlist.children[index] as IndexedAudioSource).tag;
+      if (nativeTrack is AndroidNativeQueueTrack &&
+          nativeTrack.entryId != entryId) {
+        // Editing around the wrong cursor would delete the visible track and
+        // keep appending the same "next" entry after the audible one.
+        _resyncAndroidNativeTrack(nativeTrack, reason: 'refresh');
+        return;
+      }
       var common = 0;
       while (index + 1 + common < playlist.children.length &&
           common < upcoming.length) {
@@ -4592,7 +4660,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       // Keep one previous track and two upcoming tracks; a 1654-song app queue
       // must not create 1654 native decoders/media sources.
       index = player.currentIndex ?? 0;
-      if (index > 1) await playlist.removeRange(0, index - 1);
+      if (index > 1) {
+        _androidNativeQueueTrimming = true;
+        try {
+          await playlist.removeRange(0, index - 1);
+        } finally {
+          _androidNativeQueueTrimming = false;
+        }
+      }
       if (!ownsQueue()) return;
       Logger.infoWithTag(
         'PLAYBACK',
