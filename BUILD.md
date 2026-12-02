@@ -32,7 +32,7 @@ Flutter 3.47.5 的分析器会列出旧代码中的提示和警告；当前 PR �
 
 ## 版本号与 Android 签名
 
-`pubspec.yaml` 中的 `version: 2.0.2+2075` 是当前版本：`2.0.2` 是 Android `versionName`，`2075` 是基础 `versionCode`，Linux 打包脚本使用完整的 `2.0.2+2075` 作为 DEB 版本。发布新版本前递增构建号；安装更新时，新 APK 的**实际** `versionCode` 必须大于设备上已有的包。
+`pubspec.yaml` 中的 `version: 2.1.4+2082` 是当前版本：`2.1.4` 是 Android `versionName`，`2082` 是基础 `versionCode`，Linux 打包脚本使用完整的 `2.1.4+2082` 作为 DEB 版本。发布新版本前递增构建号；安装更新时，新 APK 的**实际** `versionCode` 必须大于设备上已有的包。
 
 发布签名可放在被 Git 忽略的 `android/key.properties` 中：
 
@@ -47,7 +47,7 @@ keyPassword=<key-password>
 
 ### `versionCode` 与 ABI
 
-Flutter 默认会给 `--split-per-abi` 产物添加 ABI 版本码偏移。本项目在 `android/gradle.properties` 设置了 `force-version-code-ignoring-abi=true`，因此 ARM64、ARM32、x86-64 拆分 APK 和通用 APK 都使用 `pubspec.yaml` 中的基础构建号：当前均为 **2075**。今后发布升级包时逐次提高这个构建号即可，不会因 ABI 偏移突然跳到 4073。可用 `aapt dump badging <APK 路径>` 核对实际 `versionCode`。
+Flutter 默认会给 `--split-per-abi` 产物添加 ABI 版本码偏移。本项目在 `android/gradle.properties` 设置了 `force-version-code-ignoring-abi=true`，因此 ARM64、ARM32、x86-64 拆分 APK 和通用 APK 都使用 `pubspec.yaml` 中的基础构建号：当前均为 **2082**。今后发布升级包时逐次提高这个构建号即可，不会因 ABI 偏移突然跳到 4073。可用 `aapt dump badging <APK 路径>` 核对实际 `versionCode`。
 
 如果某台设备已经安装过带旧 ABI 偏移、实际版本码高于 2073 的 APK，切换到此规则时需要先把构建号提高到该设备已安装版本码之上。此设置适用于目前通过 GitHub 直接分发 APK 的方式；将来若要向 Google Play 同时上传多个按 ABI 拆分的 APK，需重新评估该商店的版本码要求。
 
@@ -92,7 +92,7 @@ bash scripts/package_linux_deb.sh
 | Debian 安装包 | `build/linux/packages/echoes_<pubspec 版本>_amd64.deb` | 安装到 `/opt/echoes`，带应用菜单项和图标 |
 | 便携 ZIP | `build/linux/packages/echoes_<pubspec 版本>_linux-x64-bundle.zip` | 包含完整原始 bundle |
 
-打包脚本检查 Flutter 引擎、插件、manifest 和资源是否齐全。DEB 声明运行依赖 `libgtk-3-0`、`libayatana-appindicator3-1` 和 `libmpv1`。当前验证基线是 Ubuntu 22.04 x64；Ubuntu 24.04 / Wayland 等环境仍需实际安装和播放验证。
+打包脚本检查 Flutter 引擎、插件、manifest 和资源是否齐全。DEB 声明运行依赖 `libgtk-3-0`、`libayatana-appindicator3-1` 和 `libmpv2 | libmpv1`。当前验证基线是 Ubuntu 22.04 x64；Ubuntu 24.04 / Wayland 等环境仍需实际安装和播放验证。
 
 Linux GTK 应用 ID 与安装的 `com.az1n.echoes.desktop` 对齐，窗口和应用菜单按系统语言显示 Echoes 或“回响”；DEB 提供应用菜单项、桌面图标和系统媒体面板身份。便携 bundle 内的 `echoes` 可执行文件也会设置窗口图标和标题。Ubuntu 托盘中键可触发“显示应用名”；双击激活还取决于托盘宿主与系统 Ayatana 库是否提供 `Activate`，Ubuntu 22.04 的 0.5.90 库不提供该方法，菜单中的显示项仍可使用。
 
@@ -118,13 +118,44 @@ Inno Setup 不在默认安装位置时，可传入 `-IsccPath 'D:/tools/Inno Set
 
 音频缓存可在 **设置 → 缓存管理 → 缓存上限 → 关闭缓存** 中关闭。关闭后绕过已有音频缓存并停止自动缓存、下一首预缓存，已有缓存保留供手动清除；手动下载、图片与歌词缓存不受影响。
 
+## GitHub Actions 标签发布
+
+版本与构建号更新后，先提交并推送代码，再推送与 `pubspec.yaml` 版本名一致的标签。当前版本为 `2.1.4+2082`，标签必须为 **`v2.1.4`**，不包含 `+2082`：
+
+```bash
+git push origin main
+git tag -a v2.1.4 -m "Release v2.1.4"
+git push origin v2.1.4
+```
+
+版本标签的 push 会并行运行 Android、Linux、Windows 和原有 iOS 工作流。成功的任务会将各自产物附加到同一个 GitHub Release：
+
+| 平台 | Release 附件 |
+| --- | --- |
+| Android | ARM64、ARM32、x86_64 三个正式签名 APK |
+| Linux x64 | `echoes_2.1.4+2082_amd64.deb`、`echoes_2.1.4+2082_linux-x64-bundle.zip` |
+| Windows x64 | `echoes-2.1.4+2082-windows-x64-setup.exe`、`echoes-2.1.4+2082-windows-x64-portable.zip`、SHA-256 校验文件 |
+| iOS（保留原有流程） | `app-release-unsigned.ipa`，未签名，不能直接当作 App Store/正式签名安装包使用 |
+
+发布依据是 **推送标签**，不是 `release: published` 事件。单独给已有标签创建或编辑 Release 不会重新构建。普通推送 `main` 仍只自动构建 Windows，不会上传到 Release；Linux、Android 和 iOS 需要版本标签或手动触发。
+
+- 每个平台都会检查标签与 `pubspec.yaml` 一致，不匹配则失败。
+- 各平台独立构建和上传，Release 可能先出现部分附件；发布完成前需检查所有平台任务状态。
+- 首次创建 Release 时优先使用 `docs/releases/<标签>.md` 作为正文（当前为 `docs/releases/v2.1.4.md`），没有该文件时才使用标签说明或最近提交标题。
+- 已存在的 Release 标题、正文和同名附件不会被覆盖。失败任务可以在 Actions 中 **Re-run failed jobs**；缺少的附件会补上，同名附件会跳过。需要替换已发布文件时优先递增版本，避免同版本附件内容不一致。
+- `v2.1.4-beta.1` 之类包含连字符的版本会按 prerelease 创建；标签仍需与 `pubspec.yaml` 的版本名严格匹配。
+- 发布脚本只允许标签 push 事件上传。Android、Linux、Windows、iOS 的手动运行均只保存 Actions Artifacts。
+- 发布脚本的并发与重试行为有离线测试，可运行 `python3 -m unittest discover -s test/scripts -p 'test_release_workflows.py' -v`；PR Checks 会自动执行。
+- 桌面发布只使用仓库脚本 `scripts/package_linux_deb.sh` 和 `scripts/package_windows.ps1`，不依赖本机临时脚本。
+- Android 发布依赖下面列出的签名 Secrets；Windows 安装包目前没有额外配置代码签名。
+
 ## GitHub Actions 手动构建
 
-将含工作流的提交推送到 GitHub 默认分支后，打开仓库的 **Actions**，选 **Build Linux**、**Build Windows** 或 **Build Android**，点击 **Run workflow** 并选择要构建的分支。手动构建完成后，从该次运行页面的 **Artifacts** 下载产物；不会自动创建 GitHub Release。GitHub 要求手动触发的工作流文件先存在于默认分支。
+将含工作流的提交推送到 GitHub 默认分支后，打开仓库的 **Actions**，选 **Build Linux**、**Build Windows** 或 **Build Android**，点击 **Run workflow** 并选择要构建的分支。手动构建完成后，从该次运行页面的 **Artifacts** 下载产物；手动触发不会自动创建或上传 GitHub Release。GitHub 要求手动触发的工作流文件先存在于默认分支。
 
 - **Build Linux**：在 Ubuntu 22.04 上生成完整 bundle 的 ZIP 和 DEB，分别上传为 `echoes-linux-bundle-*` 和 `echoes-linux-deb-*` 两个 Artifact，可单独下载，保留 14 天。GitHub Actions 下载 Artifact 时仍会额外套一层 ZIP。
 - **Build Windows**：推送 `main` 或手动运行时生成 EXE 安装包、便携 ZIP 和 SHA-256 校验文件，分别上传为 `echoes-windows-installer-*`、`echoes-windows-portable-*`、`echoes-windows-checksums-*`，保留 14 天。与本地共用 `scripts/package_windows.ps1`，自动读取 `pubspec.yaml` 版本。Artifact 下载会额外套一层 ZIP，其中安装包需要解压后运行。
-- **Build Android**：默认只构建 ARM64、使用发布证书签名；也可在运行前选择全部 ABI。推送 `v2.0.0` 之类与 `pubspec.yaml` 的版本名一致的标签时，仍会自动构建全部 ABI 并发布 GitHub Release。
+- **Build Android**：默认只构建 ARM64、使用发布证书签名；也可在运行前选择全部 ABI。推送 `v2.1.4` 之类与 `pubspec.yaml` 的版本名一致的标签时，会自动构建全部 ABI 并上传到 GitHub Release。
 - **构建信息**：三项工作流会把 Git 提交和 Flutter 版本写入应用内的 **设置 → 关于**；本地直接构建仍会显示从安装包读取的版本、构建号、应用 ID 和平台。
 - **Android 签名配置**：在仓库 **Settings → Secrets and variables → Actions** 添加 `KEYSTORE_BASE64`（发布 keystore 文件的 Base64 内容）、`KEY_ALIAS`、`KEY_PASSWORD`、`STORE_PASSWORD`。工作流会检查发布签名配置是否齐全，以及 APK 的包名与版本；不再验证 APK 签名或比较证书。密钥只在 GitHub runner 的临时目录中解码，不提交到仓库。
 - **临时验证**：尚未配置发布密钥时，可以在手动触发 Android 构建时选择 `debug` 签名；标签发布始终要求发布密钥。

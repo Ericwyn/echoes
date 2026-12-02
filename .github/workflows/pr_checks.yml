@@ -45,6 +45,9 @@ jobs:
       - name: Verify checked-in generated sources
         run: python3 scripts/check_generated_sources.py
 
+      - name: Verify release publishing scripts (offline)
+        run: python3 -m unittest discover -s test/scripts -p 'test_release_workflows.py' -v
+
       - name: Static analysis
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
