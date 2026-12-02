@@ -7,10 +7,14 @@ import 'package:echoes/data/models/song.dart';
 import 'package:echoes/providers/api_provider.dart';
 import 'package:echoes/providers/navigation_provider.dart';
 import 'package:echoes/providers/player_provider.dart';
+import 'package:echoes/providers/palette_provider.dart';
+import 'package:echoes/providers/player_appearance_provider.dart';
+import 'package:echoes/providers/lyrics_cover_provider.dart';
+import 'package:echoes/features/player/widgets/player_backdrop.dart';
+import 'package:echoes/widgets/echo_app_shell/echo_desktop_window_chrome.dart';
 import 'package:echoes/widgets/main_scaffold.dart';
 import 'package:echoes/widgets/echo_app_shell/echo_network_status_bar.dart';
 import 'package:echoes/widgets/song_list_item.dart';
-import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -95,6 +99,126 @@ void main() {
       await pumpAtWidth(600);
       expect(find.text('wide'), findsOneWidget);
     });
+
+    for (final integratedChrome in <bool>[false, true]) {
+      testWidgets(
+        'player workspace colours only visible dynamic toolbar (integrated: $integratedChrome)',
+        (tester) async {
+          final dynamicBackground = StateProvider<bool>((ref) => true);
+          final palette = StateProvider<EchoMediaVisuals>(
+            (ref) => EchoMediaVisuals.fallback(seed: const Color(0xFF70452E)),
+          );
+          final song = Song(id: 'toolbar-current', title: 'Toolbar track');
+          final harness = await _pumpMainScaffold(
+            tester,
+            size: const Size(1254, 837),
+            showDesktopPlayer: true,
+            integratedWindowChrome: integratedChrome,
+            playerState: PlayerState(
+              currentSong: song,
+              queue: <Song>[song],
+              currentIndex: 0,
+            ),
+            overrides: <Override>[
+              dynamicPlayerBackgroundProvider.overrideWith(
+                (ref) => _TestDynamicBackground(ref.watch(dynamicBackground)),
+              ),
+              resolvedCurrentSongMediaVisualsProvider.overrideWith(
+                (ref) => ref.watch(palette),
+              ),
+              currentLyricsProvider.overrideWith((ref) async => null),
+            ],
+          );
+          final toolbar = find.byKey(
+            ValueKey<String>(
+              integratedChrome
+                  ? 'echo-desktop-window-chrome'
+                  : 'echo-desktop-navigation-toolbar',
+            ),
+          );
+          BoxDecoration decoration() =>
+              tester.widget<DecoratedBox>(toolbar).decoration as BoxDecoration;
+          final normal = decoration();
+          final sidebar = find.byKey(
+            const ValueKey<String>('echo-expanded-navigation'),
+          );
+          final sidebarColor =
+              (tester.widget<DecoratedBox>(sidebar).decoration as BoxDecoration)
+                  .color;
+          Color stageTop() {
+            final backdrop = tester.widget<EchoPlayerBackdrop>(
+              find.byType(EchoPlayerBackdrop),
+            );
+            return (backdrop.decoration.gradient! as LinearGradient)
+                .colors
+                .first;
+          }
+
+          void expectImmersive() {
+            expect(decoration().color, stageTop());
+            expect(decoration().border, isNull);
+            expect(
+              (tester.widget<DecoratedBox>(sidebar).decoration as BoxDecoration)
+                  .color,
+              sidebarColor,
+            );
+            final search = find.byKey(
+              const ValueKey<String>('echo-desktop-search'),
+            );
+            final icon = tester.widget<Icon>(
+              find.descendant(of: search, matching: find.byType(Icon)),
+            );
+            expect(
+              EchoColors.contrastRatio(icon.color!, decoration().color!),
+              greaterThanOrEqualTo(4.5),
+            );
+          }
+
+          await tester.tap(find.bySemanticsLabel('打开歌词'));
+          await tester.pumpAndSettle();
+          expectImmersive();
+          final firstColor = decoration().color;
+          await tester.tap(find.widgetWithText(TextButton, '播放队列'));
+          await tester.pumpAndSettle();
+          expectImmersive();
+          harness.container.read(palette.notifier).state =
+              EchoMediaVisuals.fallback(seed: const Color(0xFFBDD9EF));
+          await tester.pumpAndSettle();
+          expectImmersive();
+          expect(decoration().color, isNot(firstColor));
+          harness.container.read(dynamicBackground.notifier).state = false;
+          await tester.pumpAndSettle();
+          expect(decoration(), normal);
+          harness.container.read(dynamicBackground.notifier).state = true;
+          await tester.pumpAndSettle();
+          expectImmersive();
+          await tester.tap(find.bySemanticsLabel('返回浏览'));
+          await tester.pumpAndSettle();
+          expect(decoration(), normal);
+          await tester.tap(find.bySemanticsLabel('打开歌词'));
+          await tester.pumpAndSettle();
+          expectImmersive();
+          await tester.tap(
+            find.byKey(const ValueKey<String>('echo-desktop-sidebar-settings')),
+          );
+          await tester.pumpAndSettle();
+          expect(decoration(), normal);
+          harness.container.read(dynamicBackground.notifier).state = false;
+          await tester.tap(find.bySemanticsLabel('打开歌词'));
+          await tester.pumpAndSettle();
+          expect(decoration(), normal);
+          harness.container.read(dynamicBackground.notifier).state = true;
+          await tester.pumpAndSettle();
+          expectImmersive();
+          (harness.container.read(playerProvider.notifier)
+                  as TestPlayerNotifier)
+              .emit(PlayerState());
+          await tester.pumpAndSettle();
+          expect(decoration(), normal);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
 
     testWidgets('expanded page headings use the shared back toolbar', (
       tester,
@@ -826,6 +950,8 @@ Future<_MainScaffoldHarness> _pumpMainScaffold(
   Size size = const Size(390, 800),
   bool showDesktopPlayer = false,
   PlayerState? playerState,
+  bool integratedWindowChrome = false,
+  List<Override> overrides = const <Override>[],
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -834,6 +960,7 @@ Future<_MainScaffoldHarness> _pumpMainScaffold(
   final container = ProviderContainer(
     overrides: <Override>[
       networkManagerProvider.overrideWith((ref) {}),
+      ...overrides,
       if (playerState != null)
         playerProvider.overrideWith((ref) => TestPlayerNotifier(playerState)),
     ],
@@ -940,7 +1067,13 @@ Future<_MainScaffoldHarness> _pumpMainScaffold(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: MaterialApp.router(theme: AppTheme.light(), routerConfig: router),
+      child: MaterialApp.router(
+        theme: AppTheme.light(),
+        routerConfig: router,
+        builder: integratedWindowChrome
+            ? (context, child) => EchoDesktopWindowChrome(child: child!)
+            : null,
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -1061,4 +1194,13 @@ class _DesktopDestinationPage extends StatelessWidget {
       ),
     );
   }
+}
+
+class _TestDynamicBackground extends StateNotifier<bool>
+    implements DynamicPlayerBackgroundNotifier {
+  _TestDynamicBackground(super.state);
+  @override
+  Future<void> ready = Future<void>.value();
+  @override
+  Future<void> setEnabled(bool enabled) async => state = enabled;
 }

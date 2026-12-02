@@ -25,6 +25,7 @@ import '../providers/api_provider.dart';
 import '../providers/navigation_provider.dart';
 import '../providers/offline_download_provider.dart';
 import '../providers/player_provider.dart';
+import '../providers/palette_provider.dart';
 import 'app_drawer.dart';
 import 'echo_app_shell/echo_app_shell.dart';
 import 'echo_app_shell/desktop_navigation_strategy.dart';
@@ -431,7 +432,10 @@ class _MainScaffoldState extends ConsumerState<MainScaffold>
     );
   }
 
-  void _scheduleDesktopChromeSync({required bool isDesktop}) {
+  void _scheduleDesktopChromeSync({
+    required bool isDesktop,
+    EchoMediaVisuals? playerVisuals,
+  }) {
     final controller = _desktopChromeController;
     if (controller == null) return;
     final revision = ++_desktopChromeRevision;
@@ -453,6 +457,7 @@ class _MainScaffoldState extends ConsumerState<MainScaffold>
           onBack: _navigateDesktopBack,
           onForward: _navigateDesktopForward,
           onSearch: _openDesktopSearch,
+          playerVisuals: playerVisuals,
         ),
       );
     });
@@ -748,9 +753,19 @@ class _MainScaffoldState extends ConsumerState<MainScaffold>
     final isDesktop = windowClass == EchoWindowClass.expanded;
     final integratedWindowChrome =
         isDesktop && _desktopChromeController != null;
-    _scheduleDesktopChromeSync(isDesktop: isDesktop);
     final destinations = echoMainDestinations(showExploreTab: showExploreTab);
     final desktopWorkspaceVisible = isDesktop && _showDesktopPlayerWorkspace;
+    final playerVisuals =
+        desktopWorkspaceVisible &&
+            ref.watch(
+              playerProvider.select((state) => state.currentSong != null),
+            )
+        ? ref.watch(playerSurfaceMediaVisualsProvider)
+        : null;
+    _scheduleDesktopChromeSync(
+      isDesktop: isDesktop,
+      playerVisuals: playerVisuals,
+    );
     final currentBranchIsVisible = destinations.any(
       (destination) => destination.branchIndex == currentBranchIndex,
     );
@@ -891,6 +906,7 @@ class _MainScaffoldState extends ConsumerState<MainScaffold>
               onBack: _navigateDesktopBack,
               onForward: _navigateDesktopForward,
               onSearch: _openDesktopSearch,
+              playerVisuals: playerVisuals,
             )
           : null,
     );
