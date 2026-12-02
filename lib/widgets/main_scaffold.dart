@@ -895,6 +895,9 @@ class _MainScaffoldState extends ConsumerState<MainScaffold>
       showMiniPlayer: hasMiniPlayer,
       networkStatus: networkStatus,
       onOpenDrawer: openEchoAppDrawer,
+      desktopNavigationAccent: isDesktop
+          ? ref.watch(desktopNavigationAccentProvider)
+          : null,
       desktopActions: isDesktop
           ? _desktopSidebarActions(showExploreTab: showExploreTab)
           : const [],

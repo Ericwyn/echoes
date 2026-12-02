@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:palette_generator/palette_generator.dart';
 
 import '../features/player/test_player_notifier.dart';
 
@@ -219,6 +220,81 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'sidebar uses artwork while browsing and restores the user theme when unavailable',
+      (tester) async {
+        final enabled = StateProvider<bool>((ref) => true);
+        PaletteGenerator cover(Color color) => PaletteGenerator.fromColors(
+          <PaletteColor>[PaletteColor(color, 100)],
+        );
+        final palette = StateProvider<PaletteGenerator?>(
+          (ref) => cover(const Color(0xFFFFD263)),
+        );
+        final song = Song(id: 'sidebar-cover', title: 'Sidebar cover');
+        final harness = await _pumpMainScaffold(
+          tester,
+          size: const Size(1254, 837),
+          showDesktopPlayer: true,
+          playerState: PlayerState(
+            currentSong: song,
+            queue: <Song>[song],
+            currentIndex: 0,
+          ),
+          overrides: <Override>[
+            dynamicPlayerBackgroundProvider.overrideWith(
+              (ref) => _TestDynamicBackground(ref.watch(enabled)),
+            ),
+            currentSongPaletteProvider.overrideWith(
+              (ref) async => ref.watch(palette),
+            ),
+            currentLyricsProvider.overrideWith((ref) async => null),
+          ],
+        );
+        final sidebar = find.byKey(
+          const ValueKey<String>('echo-expanded-navigation'),
+        );
+        Color sidebarBackground() =>
+            (tester.widget<DecoratedBox>(sidebar).decoration as BoxDecoration)
+                .color!;
+        final configured = AppTheme.light().extension<EchoColors>()!;
+        final first = sidebarBackground();
+        expect(first, isNot(configured.navigationSurface));
+        await tester.tap(find.bySemanticsLabel('打开歌词'));
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), first);
+        await tester.tap(find.widgetWithText(TextButton, '播放队列'));
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), first);
+        await tester.tap(find.bySemanticsLabel('返回浏览'));
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), first);
+        harness.container.read(palette.notifier).state = cover(
+          const Color(0xFF508BE0),
+        );
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), isNot(first));
+        harness.container.read(palette.notifier).state = null;
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), configured.navigationSurface);
+        harness.container.read(palette.notifier).state = cover(
+          const Color(0xFFFFD263),
+        );
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), first);
+        harness.container.read(enabled.notifier).state = false;
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), configured.navigationSurface);
+        harness.container.read(enabled.notifier).state = true;
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), first);
+        (harness.container.read(playerProvider.notifier) as TestPlayerNotifier)
+            .emit(PlayerState());
+        await tester.pumpAndSettle();
+        expect(sidebarBackground(), configured.navigationSurface);
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets('expanded page headings use the shared back toolbar', (
       tester,

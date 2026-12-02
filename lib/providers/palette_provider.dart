@@ -204,6 +204,21 @@ final playerSurfaceMediaVisualsProvider = Provider<EchoMediaVisuals?>((ref) {
   return ref.watch(resolvedCurrentSongMediaVisualsProvider);
 });
 
+/// Optional artwork accent for desktop navigation. Unlike player surfaces,
+/// navigation must fall back to the user's theme, not a synthetic palette.
+final desktopNavigationAccentProvider = Provider<Color?>((ref) {
+  if (!ref.watch(dynamicPlayerBackgroundProvider)) return null;
+  if (ref.watch(playerProvider.select((state) => state.currentSong == null))) {
+    return null;
+  }
+  final paletteAsync = ref.watch(currentSongPaletteProvider);
+  // A retained value can belong to the previous track while this one loads.
+  if (paletteAsync.isLoading || paletteAsync.hasError) return null;
+  final palette = paletteAsync.valueOrNull;
+  if (palette == null || palette.colors.isEmpty) return null;
+  return EchoMediaVisuals.fromPalette(palette).stageBase;
+});
+
 _MediaPaletteResource? _resolvePaletteResource(
   Ref ref,
   MediaPaletteRequest request,

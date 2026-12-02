@@ -167,6 +167,7 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
     this.actions = const <EchoDesktopSidebarAction>[],
     this.showBrand = true,
     this.draggableBrand = false,
+    this.accentColor,
   });
 
   final List<EchoShellDestination> destinations;
@@ -175,9 +176,37 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
   final List<EchoDesktopSidebarAction> actions;
   final bool showBrand;
   final bool draggableBrand;
+  final Color? accentColor;
 
   @override
   Widget build(BuildContext context) {
+    final accent = accentColor;
+    final parentTheme = Theme.of(context);
+    final resolvedAccent = accent == null
+        ? context.echoColors.accent
+        : EchoColors.ensureColorContrast(
+            accent,
+            background: context.echoColors.canvas,
+          );
+    final colors = context.echoColors.copyWith(
+      accent: resolvedAccent,
+      onAccent: EchoColors.readableOn(resolvedAccent),
+    );
+    final extensions =
+        List<ThemeExtension<dynamic>>.of(parentTheme.extensions.values)
+          ..removeWhere((extension) => extension is EchoColors)
+          ..add(colors);
+    // Keep the wrapper stable so colour changes preserve sidebar scrolling.
+    // Only navigation receives these tokens, not browsing or playback chrome.
+    return Theme(
+      data: accent == null
+          ? parentTheme
+          : parentTheme.copyWith(extensions: extensions),
+      child: Builder(builder: _buildSidebar),
+    );
+  }
+
+  Widget _buildSidebar(BuildContext context) {
     final spacing = context.echoSpacing;
 
     return Semantics(

@@ -20,6 +20,7 @@ class EchoAppShell extends StatelessWidget {
     this.desktopActions = const <EchoDesktopSidebarAction>[],
     this.desktopNavigationToolbar,
     this.integratedWindowChrome = false,
+    this.desktopNavigationAccent,
   });
 
   final GlobalKey<ScaffoldState> scaffoldKey;
@@ -35,6 +36,7 @@ class EchoAppShell extends StatelessWidget {
   final List<EchoDesktopSidebarAction> desktopActions;
   final Widget? desktopNavigationToolbar;
   final bool integratedWindowChrome;
+  final Color? desktopNavigationAccent;
 
   @override
   Widget build(BuildContext context) {
@@ -66,6 +68,7 @@ class EchoAppShell extends StatelessWidget {
         desktopActions: desktopActions,
         desktopNavigationToolbar: desktopNavigationToolbar,
         integratedWindowChrome: integratedWindowChrome,
+        desktopNavigationAccent: desktopNavigationAccent,
       ),
     };
 
@@ -197,6 +200,7 @@ class _WideShellBody extends StatelessWidget {
     required this.desktopActions,
     required this.desktopNavigationToolbar,
     required this.integratedWindowChrome,
+    required this.desktopNavigationAccent,
   });
 
   final EchoWindowClass windowClass;
@@ -211,6 +215,7 @@ class _WideShellBody extends StatelessWidget {
   final List<EchoDesktopSidebarAction> desktopActions;
   final Widget? desktopNavigationToolbar;
   final bool integratedWindowChrome;
+  final Color? desktopNavigationAccent;
 
   @override
   Widget build(BuildContext context) {
@@ -230,6 +235,7 @@ class _WideShellBody extends StatelessWidget {
             onDestinationSelected: onDestinationSelected,
             actions: desktopActions,
             draggableBrand: integratedWindowChrome,
+            accentColor: desktopNavigationAccent,
           ),
         Expanded(
           child: Column(

@@ -199,6 +199,74 @@ void main() {
       },
     );
 
+    testWidgets(
+      'cover tint is scoped to sidebar and removal restores configured theme',
+      (tester) async {
+        for (final theme in <ThemeData>[
+          AppTheme.light(seedColor: Colors.purple),
+          AppTheme.dark(seedColor: Colors.purple),
+        ]) {
+          final configured = theme.extension<EchoColors>()!;
+          for (final accent in <Color?>[
+            const Color(0xFFFFD263),
+            const Color(0xFF163951),
+            null,
+          ]) {
+            await _pumpShell(
+              tester,
+              size: const Size(1254, 837),
+              theme: theme,
+              desktopNavigationAccent: accent,
+              showMiniPlayer: true,
+              desktopActions: <EchoDesktopSidebarAction>[
+                EchoDesktopSidebarAction(
+                  id: 'songs',
+                  section: '资料库',
+                  label: '全部歌曲',
+                  icon: AppIcons.music,
+                  selected: true,
+                  onPressed: () {},
+                ),
+              ],
+            );
+            final colors = tester.element(_expandedNavigation).echoColors;
+            expect(
+              colors.accent,
+              accent == null
+                  ? configured.accent
+                  : EchoColors.ensureColorContrast(
+                      accent,
+                      background: configured.canvas,
+                    ),
+            );
+            final background =
+                (tester.widget<DecoratedBox>(_expandedNavigation).decoration
+                        as BoxDecoration)
+                    .color!;
+            expect(background, colors.navigationSurface);
+            if (accent != null) {
+              expect(background, isNot(configured.navigationSurface));
+            }
+            expect(tester.element(_shellContent).echoColors, configured);
+            expect(tester.element(_miniPlayerSlot).echoColors, configured);
+            final selection = Color.alphaBlend(
+              colors.accent.withValues(alpha: 0.12),
+              background,
+            );
+            final foreground = tester
+                .widget<Text>(find.text('全部歌曲'))
+                .style!
+                .color!;
+            expect(
+              EchoColors.contrastRatio(foreground, selection),
+              greaterThanOrEqualTo(4.5),
+            );
+            expect(tester.takeException(), isNull);
+          }
+        }
+      },
+    );
+
     testWidgets('desktop sidebar keeps Chinese labels at deliberate weights', (
       tester,
     ) async {
@@ -779,6 +847,7 @@ Future<void> _pumpShell(
   List<EchoDesktopSidebarAction> desktopActions = const [],
   Widget? desktopNavigationToolbar,
   bool integratedWindowChrome = false,
+  Color? desktopNavigationAccent,
   VoidCallback? onOpenDrawer,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -807,6 +876,7 @@ Future<void> _pumpShell(
             desktopActions: desktopActions,
             desktopNavigationToolbar: desktopNavigationToolbar,
             integratedWindowChrome: integratedWindowChrome,
+            desktopNavigationAccent: desktopNavigationAccent,
             onOpenDrawer: onOpenDrawer,
             miniPlayer:
                 miniPlayer ??
