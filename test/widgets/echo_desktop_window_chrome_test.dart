@@ -2,6 +2,8 @@ import 'package:echoes/core/theme/app_theme.dart';
 import 'package:echoes/core/constants/app_identity.dart';
 import 'package:echoes/core/design/echo_design.dart';
 import 'package:echoes/widgets/echo_app_shell/echo_desktop_window_chrome.dart';
+import 'package:echoes/widgets/echo_app_shell/echo_app_shell.dart';
+import 'package:echoes/widgets/main_scaffold.dart' show echoMainDestinations;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -90,6 +92,117 @@ void main() {
     expect(calls, containsAll(<String>['minimize', 'maximize', 'close']));
     expect(tester.takeException(), isNull);
   });
+
+  for (final size in const <Size>[
+    Size(840, 560),
+    Size(1254, 837),
+    Size(1440, 900),
+  ]) {
+    testWidgets('integrated shell aligns full-height sidebar at $size', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+      late EchoDesktopWindowChromeController controller;
+      final owner = Object();
+      var showPlayer = true;
+      late StateSetter rebuildShell;
+      final scaffoldKey = GlobalKey<ScaffoldState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          builder: (context, child) => EchoDesktopWindowChrome(child: child!),
+          home: Builder(
+            builder: (context) {
+              controller = EchoDesktopWindowChromeScope.maybeOf(context)!;
+              return StatefulBuilder(
+                builder: (context, setState) {
+                  rebuildShell = setState;
+                  return EchoAppShell(
+                    scaffoldKey: scaffoldKey,
+                    body: const SizedBox.expand(),
+                    drawer: const SizedBox.shrink(),
+                    destinations: echoMainDestinations(showExploreTab: true),
+                    selectedBranchIndex: 0,
+                    onDestinationSelected: (_) {},
+                    miniPlayer: const SizedBox(
+                      height: echoDesktopPlaybackBarHeight,
+                    ),
+                    showMiniPlayer: showPlayer,
+                    integratedWindowChrome: true,
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      );
+      controller.showNavigation(
+        owner,
+        EchoDesktopChromeNavigation(
+          canGoBack: false,
+          canGoForward: false,
+          onBack: () {},
+          onForward: () {},
+          onSearch: () {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      final sidebar = tester.getRect(
+        find.byKey(const ValueKey<String>('echo-expanded-navigation')),
+      );
+      final header = tester.getRect(
+        find.byKey(const ValueKey<String>('echo-desktop-window-chrome')),
+      );
+      final brand = tester.getRect(
+        find.byKey(const ValueKey<String>('echo-desktop-sidebar-brand')),
+      );
+      final content = tester.getRect(
+        find.byKey(const ValueKey<String>('echo-shell-content')),
+      );
+      final player = tester.getRect(
+        find.byKey(const ValueKey<String>('echo-mini-player-chrome')),
+      );
+      expect(
+        sidebar,
+        Rect.fromLTWH(0, 0, echoDesktopSidebarWidth, size.height),
+      );
+      expect(header.top, 0);
+      expect(header.left, sidebar.right);
+      expect(header.right, size.width);
+      expect(brand.top, header.top);
+      expect(brand.bottom, header.bottom);
+      expect(content.top, header.bottom);
+      expect(content.left, header.left);
+      expect(player.left, header.left);
+      expect(player.right, header.right);
+      expect(player.bottom, size.height);
+      expect(content.bottom, player.top);
+      expect(find.text(echoBrandName), findsOneWidget);
+      rebuildShell(() => showPlayer = false);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getRect(find.byKey(const ValueKey<String>('echo-shell-content')))
+            .bottom,
+        size.height,
+      );
+      expect(tester.takeException(), isNull);
+
+      // Login/setup and narrow windows retain their full-width window bar.
+      controller.clearNavigation(owner);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getRect(
+              find.byKey(const ValueKey<String>('echo-desktop-window-chrome')),
+            )
+            .left,
+        0,
+      );
+    });
+  }
 
   testWidgets('one title bar contains brand, navigation, search and controls', (
     tester,

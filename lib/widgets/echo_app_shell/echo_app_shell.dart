@@ -229,11 +229,13 @@ class _WideShellBody extends StatelessWidget {
             selectedBranchIndex: selectedBranchIndex,
             onDestinationSelected: onDestinationSelected,
             actions: desktopActions,
-            showBrand: !integratedWindowChrome,
+            draggableBrand: integratedWindowChrome,
           ),
         Expanded(
           child: Column(
             children: <Widget>[
+              if (integratedWindowChrome)
+                const SizedBox(height: echoDesktopNavigationHeaderHeight),
               if (!integratedWindowChrome &&
                   windowClass == EchoWindowClass.expanded &&
                   desktopNavigationToolbar != null)
@@ -248,8 +250,8 @@ class _WideShellBody extends StatelessWidget {
               networkStatusBar,
               EchoMiniPlayerSlot(
                 visible: showMiniPlayer,
-                child: miniPlayer,
                 flush: windowClass == EchoWindowClass.expanded,
+                child: miniPlayer,
               ),
             ],
           ),

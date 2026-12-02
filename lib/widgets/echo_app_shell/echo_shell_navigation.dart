@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../core/constants/app_identity.dart';
 import '../../core/design/echo_design.dart';
@@ -165,6 +166,7 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
     required this.onDestinationSelected,
     this.actions = const <EchoDesktopSidebarAction>[],
     this.showBrand = true,
+    this.draggableBrand = false,
   });
 
   final List<EchoShellDestination> destinations;
@@ -172,6 +174,7 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
   final ValueChanged<int> onDestinationSelected;
   final List<EchoDesktopSidebarAction> actions;
   final bool showBrand;
+  final bool draggableBrand;
 
   @override
   Widget build(BuildContext context) {
@@ -181,13 +184,16 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
       container: true,
       explicitChildNodes: true,
       label: '主导航',
-      child: ColoredBox(
+      child: DecoratedBox(
         key: const ValueKey<String>('echo-expanded-navigation'),
-        color: context.echoColors.surface,
+        decoration: BoxDecoration(
+          color: context.echoColors.navigationSurface,
+          border: Border(right: BorderSide(color: context.echoColors.divider)),
+        ),
         child: SafeArea(
           right: false,
           child: SizedBox(
-            width: 232,
+            width: echoDesktopSidebarWidth,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -196,9 +202,13 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
                     key: const ValueKey<String>('echo-desktop-sidebar-brand'),
                     height: echoDesktopNavigationHeaderHeight,
                     decoration: BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(color: context.echoColors.divider),
-                      ),
+                      border: draggableBrand
+                          ? null
+                          : Border(
+                              bottom: BorderSide(
+                                color: context.echoColors.divider,
+                              ),
+                            ),
                     ),
                     padding: EdgeInsets.fromLTRB(
                       spacing.sm,
@@ -206,35 +216,42 @@ class EchoExpandedNavigationSidebar extends StatelessWidget {
                       spacing.md,
                       spacing.xs,
                     ),
-                    child: Row(
-                      children: <Widget>[
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: context.echoColors.accent.withValues(
-                              alpha: 0.13,
+                    child: Builder(
+                      builder: (context) {
+                        final brand = Row(
+                          children: <Widget>[
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: context.echoColors.accent.withValues(
+                                  alpha: 0.13,
+                                ),
+                                borderRadius: context.echoRadii.control,
+                              ),
+                              child: Padding(
+                                padding: EdgeInsets.all(spacing.xs),
+                                child: Icon(
+                                  AppIcons.musicFlowFilled,
+                                  size: 20,
+                                  color: context.echoColors.accent,
+                                ),
+                              ),
                             ),
-                            borderRadius: context.echoRadii.control,
-                          ),
-                          child: Padding(
-                            padding: EdgeInsets.all(spacing.xs),
-                            child: Icon(
-                              AppIcons.musicFlowFilled,
-                              size: 20,
-                              color: context.echoColors.accent,
+                            SizedBox(width: spacing.sm),
+                            Expanded(
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  echoBrandName,
+                                  style: context.echoTypography.title,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                        SizedBox(width: spacing.sm),
-                        Expanded(
-                          child: Semantics(
-                            header: true,
-                            child: Text(
-                              echoBrandName,
-                              style: context.echoTypography.title,
-                            ),
-                          ),
-                        ),
-                      ],
+                          ],
+                        );
+                        return draggableBrand
+                            ? DragToMoveArea(child: brand)
+                            : brand;
+                      },
                     ),
                   ),
                 Expanded(
@@ -310,7 +327,10 @@ class _SidebarSectionLabel extends StatelessWidget {
         label,
         style: context.echoTypography.label.copyWith(
           fontSize: 12,
-          color: context.echoColors.muted,
+          color: EchoColors.ensureColorContrast(
+            context.echoColors.muted,
+            background: context.echoColors.navigationSurface,
+          ),
           fontWeight: FontWeight.w400,
           letterSpacing: 0.3,
         ),
@@ -328,7 +348,16 @@ class _DesktopSidebarActionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.echoColors;
     final selected = action.selected;
-    final foreground = selected ? colors.accent : colors.ink;
+    final selectionColor = colors.accent.withValues(alpha: 0.12);
+    final foreground = selected
+        ? EchoColors.ensureColorContrast(
+            colors.accent,
+            background: Color.alphaBlend(
+              selectionColor,
+              colors.navigationSurface,
+            ),
+          )
+        : colors.ink;
     return EchoPressable(
       key: ValueKey<String>('echo-desktop-sidebar-${action.id}'),
       semanticLabel: action.label,
@@ -338,7 +367,7 @@ class _DesktopSidebarActionRow extends StatelessWidget {
       borderRadius: context.echoRadii.control,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: selected ? colors.accent.withValues(alpha: 0.1) : null,
+          color: selected ? selectionColor : null,
           borderRadius: context.echoRadii.control,
         ),
         child: Padding(
@@ -534,7 +563,10 @@ class _SidebarDestination extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.echoColors;
     final spacing = context.echoSpacing;
-    final foreground = selected ? colors.accent : colors.muted;
+    final foreground = EchoColors.ensureColorContrast(
+      selected ? colors.accent : colors.muted,
+      background: colors.navigationSurface,
+    );
 
     return EchoPressable(
       semanticLabel: destination.label,

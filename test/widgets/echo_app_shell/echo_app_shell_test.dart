@@ -123,6 +123,82 @@ void main() {
       expect(selected, 'songs');
     });
 
+    testWidgets(
+      'sidebar follows theme changes and keeps readable labels in both modes',
+      (tester) async {
+        final surfaces = <Color>{};
+        for (final theme in <ThemeData>[
+          for (final seed in const <Color>[
+            EchoColors.defaultAccent,
+            Color(0xFF2563EB),
+            Color(0xFF6B4AA0),
+            Color(0xFFDC493A),
+          ]) ...<ThemeData>[
+            AppTheme.light(seedColor: seed),
+            AppTheme.dark(seedColor: seed),
+          ],
+        ]) {
+          final colors = theme.extension<EchoColors>()!;
+          await _pumpShell(
+            tester,
+            size: const Size(1254, 837),
+            theme: theme,
+            desktopActions: <EchoDesktopSidebarAction>[
+              EchoDesktopSidebarAction(
+                id: 'discover',
+                section: '发现',
+                label: '音乐流',
+                icon: AppIcons.musicFlowFilled,
+                selected: true,
+                onPressed: () {},
+              ),
+              EchoDesktopSidebarAction(
+                id: 'songs',
+                section: '资料库',
+                label: '全部歌曲',
+                icon: AppIcons.music,
+                onPressed: () {},
+              ),
+            ],
+          );
+          final background =
+              tester.widget<DecoratedBox>(_expandedNavigation).decoration
+                  as BoxDecoration;
+          expect(background.color, colors.navigationSurface);
+          expect(surfaces.add(background.color!), isTrue);
+          expect(background.color, isNot(colors.surface));
+          expect(background.color, isNot(colors.canvas));
+          expect(
+            background.border,
+            Border(right: BorderSide(color: colors.divider)),
+          );
+          expect(
+            tester.getSize(_expandedNavigation).width,
+            echoDesktopSidebarWidth,
+          );
+          final selectedSurface = Color.alphaBlend(
+            colors.accent.withValues(alpha: 0.12),
+            colors.navigationSurface,
+          );
+          for (final (label, surface) in <(String, Color)>[
+            ('音乐流', selectedSurface),
+            ('全部歌曲', colors.navigationSurface),
+            ('资料库', colors.navigationSurface),
+          ]) {
+            final foreground = tester
+                .widget<Text>(find.text(label))
+                .style!
+                .color!;
+            expect(
+              EchoColors.contrastRatio(foreground, surface),
+              greaterThanOrEqualTo(4.5),
+            );
+          }
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+
     testWidgets('desktop sidebar keeps Chinese labels at deliberate weights', (
       tester,
     ) async {
@@ -183,32 +259,43 @@ void main() {
       expect(sidebarHeader.bottom, closeTo(toolbar.bottom, 0.01));
     });
 
-    testWidgets('integrated Linux title bar removes both shell header rows', (
-      tester,
-    ) async {
-      await _pumpShell(
-        tester,
-        size: const Size(1440, 900),
-        integratedWindowChrome: true,
-        desktopNavigationToolbar: EchoDesktopNavigationToolbar(
-          canGoBack: false,
-          canGoForward: false,
-          onBack: () {},
-          onForward: () {},
-          onSearch: () {},
-        ),
-      );
+    testWidgets(
+      'integrated title bar keeps sidebar brand and reserves right header',
+      (tester) async {
+        await _pumpShell(
+          tester,
+          size: const Size(1440, 900),
+          integratedWindowChrome: true,
+          desktopNavigationToolbar: EchoDesktopNavigationToolbar(
+            canGoBack: false,
+            canGoForward: false,
+            onBack: () {},
+            onForward: () {},
+            onSearch: () {},
+          ),
+        );
 
-      expect(
-        find.byKey(const ValueKey<String>('echo-desktop-sidebar-brand')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('echo-desktop-navigation-toolbar')),
-        findsNothing,
-      );
-      expect(_expandedNavigation, findsOneWidget);
-    });
+        expect(
+          find.byKey(const ValueKey<String>('echo-desktop-sidebar-brand')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('echo-desktop-navigation-toolbar')),
+          findsNothing,
+        );
+        expect(_expandedNavigation, findsOneWidget);
+        final sidebar = tester.getRect(_expandedNavigation);
+        final brand = tester.getRect(
+          find.byKey(const ValueKey<String>('echo-desktop-sidebar-brand')),
+        );
+        final content = tester.getRect(_shellContent);
+        expect(sidebar.top, 0);
+        expect(sidebar.bottom, 900);
+        expect(brand.top, sidebar.top);
+        expect(content.top, brand.bottom);
+        expect(content.left, sidebar.right);
+      },
+    );
 
     testWidgets('desktop playback chrome is flush and account footer is gone', (
       tester,
@@ -505,12 +592,13 @@ void main() {
         } else {
           expect(contentRect.bottom, lessThanOrEqualTo(playerRect.top));
           expect(playerRect.bottom, lessThanOrEqualTo(size.height - 24));
-          expect(size.width - playerRect.right, 12);
+          expect(size.width - playerRect.right, 0);
         }
 
         final chromeRect = tester.getRect(_miniPlayerChrome);
         expect(chromeRect.contains(playerRect.topLeft), isTrue);
-        expect(chromeRect.contains(playerRect.bottomRight), isTrue);
+        expect(chromeRect.right, greaterThanOrEqualTo(playerRect.right));
+        expect(chromeRect.bottom, greaterThanOrEqualTo(playerRect.bottom));
       }
     });
 

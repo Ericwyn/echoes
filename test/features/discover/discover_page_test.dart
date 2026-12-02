@@ -87,6 +87,8 @@ void main() {
     await _pumpDiscover(tester, songs: songs, pageStorageBucket: bucket);
     expect(find.byType(DiscoverSongTile), findsNWidgets(6));
 
+    await tester.ensureVisible(find.text('更多歌曲'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('更多歌曲'));
     await tester.pumpAndSettle();
     expect(find.byType(DiscoverSongTile), findsNWidgets(8));
@@ -94,6 +96,91 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await _pumpDiscover(tester, songs: songs, pageStorageBucket: bucket);
     expect(find.byType(DiscoverSongTile), findsNWidgets(8));
+  });
+
+  testWidgets('refresh mix reloads only songs without changing playback', (
+    tester,
+  ) async {
+    final player = _RecordingPlayerNotifier();
+    final nextBatch = Completer<List<Song>>();
+    var songLoads = 0;
+    var albumLoads = 0;
+    await _pumpDiscover(
+      tester,
+      size: const Size(1254, 1000),
+      player: player,
+      extraOverrides: <Override>[
+        randomSongsProvider.overrideWith((ref) {
+          songLoads++;
+          return songLoads == 1
+              ? Future.value(_songs(titlePrefix: '第一批'))
+              : nextBatch.future;
+        }),
+        recentAlbumsProvider.overrideWith((ref) async {
+          albumLoads++;
+          return _albums('最近专辑');
+        }),
+        newestAlbumsProvider.overrideWith((ref) async {
+          albumLoads++;
+          return _albums('新入库');
+        }),
+        frequentAlbumsProvider.overrideWith((ref) async {
+          albumLoads++;
+          return _albums('常听');
+        }),
+      ],
+    );
+    await tester.tap(find.bySemanticsLabel('播放随心听'));
+    await tester.pump();
+    final playingBatch = player.queues.single;
+    final previousAlbumLoads = albumLoads;
+
+    await tester.tap(find.bySemanticsLabel('刷新随心听'));
+    await tester.pump();
+    expect(songLoads, 2);
+    expect(find.text('换批中…'), findsOneWidget);
+    for (final label in <String>['刷新随心听', '播放随心听']) {
+      final button = find.ancestor(
+        of: find.bySemanticsLabel(label),
+        matching: find.byType(EchoButton),
+      );
+      expect(tester.widget<EchoButton>(button).onPressed, isNull);
+    }
+    expect(player.queues, hasLength(1));
+
+    nextBatch.complete(_songs(titlePrefix: '第二批'));
+    await tester.pumpAndSettle();
+    expect(find.text('第二批 1'), findsOneWidget);
+    expect(find.text('第一批 1'), findsNothing);
+    expect(find.text('换一批'), findsOneWidget);
+    expect(albumLoads, previousAlbumLoads);
+    expect(player.queues.single, same(playingBatch));
+    await tester.tap(find.bySemanticsLabel('播放随心听'));
+    await tester.pump();
+    expect(player.queues.last.first.title, '第二批 1');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('refresh mix recovers from an error', (tester) async {
+    var loads = 0;
+    await _pumpDiscover(
+      tester,
+      extraOverrides: <Override>[
+        randomSongsProvider.overrideWith((ref) async {
+          if (++loads == 1) throw StateError('offline');
+          return _songs(titlePrefix: '恢复');
+        }),
+        recentAlbumsProvider.overrideWith((ref) async => <Album>[]),
+        newestAlbumsProvider.overrideWith((ref) async => <Album>[]),
+        frequentAlbumsProvider.overrideWith((ref) async => <Album>[]),
+      ],
+    );
+    expect(find.text('随心听加载失败'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('刷新随心听'));
+    await tester.pumpAndSettle();
+    expect(loads, 2);
+    expect(find.text('恢复 1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('discover survives 320dp and 200 percent text scaling', (

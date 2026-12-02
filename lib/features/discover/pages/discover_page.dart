@@ -181,7 +181,9 @@ class _RandomSongsSectionState extends ConsumerState<RandomSongsSection> {
   Widget build(BuildContext context) {
     final randomSongsAsync = ref.watch(randomSongsProvider);
     final loadFailed = ref.watch(randomSongsLoadFailedProvider);
-    final loadedSongs = randomSongsAsync.valueOrNull;
+    final loadedSongs = randomSongsAsync.isLoading
+        ? null
+        : randomSongsAsync.valueOrNull;
     final content = randomSongsAsync.when(
       skipLoadingOnRefresh: false,
       skipLoadingOnReload: false,
@@ -278,15 +280,30 @@ class _RandomSongsSectionState extends ConsumerState<RandomSongsSection> {
             EchoSectionHeader(
               title: '随心听',
               description: '从音乐库随机挑选，点一首即可开始。',
-              trailing: EchoButton.primary(
-                label: '立即播放',
-                semanticLabel: '播放随心听',
-                leadingIcon: AppIcons.shuffle,
-                onPressed: loadedSongs == null || loadedSongs.isEmpty
-                    ? null
-                    : () => ref
-                          .read(playbackCommandsProvider)
-                          .playQueue(loadedSongs),
+              trailing: Wrap(
+                spacing: context.echoSpacing.xs,
+                runSpacing: context.echoSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  EchoButton.ghost(
+                    label: randomSongsAsync.isLoading ? '换批中…' : '换一批',
+                    semanticLabel: '刷新随心听',
+                    leadingIcon: AppIcons.refresh,
+                    onPressed: randomSongsAsync.isLoading
+                        ? null
+                        : () => ref.invalidate(randomSongsProvider),
+                  ),
+                  EchoButton.primary(
+                    label: '立即播放',
+                    semanticLabel: '播放随心听',
+                    leadingIcon: AppIcons.shuffle,
+                    onPressed: loadedSongs == null || loadedSongs.isEmpty
+                        ? null
+                        : () => ref
+                              .read(playbackCommandsProvider)
+                              .playQueue(loadedSongs),
+                  ),
+                ],
               ),
             ),
             SizedBox(height: context.echoSpacing.md),

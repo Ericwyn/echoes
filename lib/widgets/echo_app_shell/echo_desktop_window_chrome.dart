@@ -150,22 +150,29 @@ class _EchoDesktopWindowChromeState extends State<EchoDesktopWindowChrome>
 
     return EchoDesktopWindowChromeScope(
       controller: _navigationController,
-      child: Column(
-        children: <Widget>[
-          ValueListenableBuilder<EchoDesktopChromeNavigation?>(
-            valueListenable: _navigationController,
-            builder: (context, navigation, _) => DecoratedBox(
-              key: const ValueKey<String>('echo-desktop-window-chrome'),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                border: Border(bottom: BorderSide(color: colors.divider)),
-              ),
-              child: SizedBox(
-                height: echoDesktopNavigationHeaderHeight,
-                child: Row(
-                  children: <Widget>[
+      child: ValueListenableBuilder<EchoDesktopChromeNavigation?>(
+        valueListenable: _navigationController,
+        child: widget.child,
+        builder: (context, navigation, child) {
+          final splitHeader =
+              navigation != null &&
+              context.echoBreakpoints.classify(
+                    MediaQuery.sizeOf(context).width,
+                  ) ==
+                  EchoWindowClass.expanded;
+          final titleBar = DecoratedBox(
+            key: const ValueKey<String>('echo-desktop-window-chrome'),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              border: Border(bottom: BorderSide(color: colors.divider)),
+            ),
+            child: SizedBox(
+              height: echoDesktopNavigationHeaderHeight,
+              child: Row(
+                children: <Widget>[
+                  if (!splitHeader)
                     SizedBox(
-                      width: 232,
+                      width: echoDesktopSidebarWidth,
                       height: double.infinity,
                       child: DragToMoveArea(
                         child: Padding(
@@ -199,72 +206,90 @@ class _EchoDesktopWindowChromeState extends State<EchoDesktopWindowChrome>
                         ),
                       ),
                     ),
-                    if (navigation != null) ...<Widget>[
-                      EchoIconButton(
-                        key: const ValueKey<String>('echo-desktop-back'),
-                        icon: AppIcons.back,
-                        label: '返回',
-                        backgroundColor: Colors.transparent,
-                        onPressed: navigation.canGoBack
-                            ? navigation.onBack
-                            : null,
-                      ),
-                      EchoIconButton(
-                        key: const ValueKey<String>('echo-desktop-forward'),
-                        icon: AppIcons.forward,
-                        label: '前进',
-                        backgroundColor: Colors.transparent,
-                        onPressed: navigation.canGoForward
-                            ? navigation.onForward
-                            : null,
-                      ),
-                      const SizedBox(width: 6),
-                      EchoIconButton(
-                        key: const ValueKey<String>('echo-desktop-search'),
-                        icon: AppIcons.search,
-                        label: '搜索音乐库',
-                        onPressed: navigation.onSearch,
-                      ),
-                    ],
-                    Expanded(
-                      child: DragToMoveArea(
-                        child: const SizedBox(height: double.infinity),
-                      ),
+                  if (navigation != null) ...<Widget>[
+                    EchoIconButton(
+                      key: const ValueKey<String>('echo-desktop-back'),
+                      icon: AppIcons.back,
+                      label: '返回',
+                      backgroundColor: Colors.transparent,
+                      onPressed: navigation.canGoBack
+                          ? navigation.onBack
+                          : null,
                     ),
-                    _DesktopWindowButton(
-                      key: const ValueKey<String>('echo-window-minimize'),
-                      label: '最小化窗口',
-                      icon: Icons.remove_rounded,
-                      onPressed: () =>
-                          _runWindowAction('minimize', windowManager.minimize),
-                    ),
-                    _DesktopWindowButton(
-                      key: const ValueKey<String>('echo-window-maximize'),
-                      label: _isMaximized ? '还原窗口' : '最大化窗口',
-                      icon: _isMaximized
-                          ? Icons.filter_none_rounded
-                          : Icons.crop_square_rounded,
-                      onPressed: () => _runWindowAction(
-                        _isMaximized ? 'unmaximize' : 'maximize',
-                        _toggleMaximize,
-                      ),
-                    ),
-                    _DesktopWindowButton(
-                      key: const ValueKey<String>('echo-window-close'),
-                      label: '关闭窗口',
-                      icon: Icons.close_rounded,
-                      isClose: true,
-                      onPressed: () =>
-                          _runWindowAction('close', windowManager.close),
+                    EchoIconButton(
+                      key: const ValueKey<String>('echo-desktop-forward'),
+                      icon: AppIcons.forward,
+                      label: '前进',
+                      backgroundColor: Colors.transparent,
+                      onPressed: navigation.canGoForward
+                          ? navigation.onForward
+                          : null,
                     ),
                     const SizedBox(width: 6),
+                    EchoIconButton(
+                      key: const ValueKey<String>('echo-desktop-search'),
+                      icon: AppIcons.search,
+                      label: '搜索音乐库',
+                      onPressed: navigation.onSearch,
+                    ),
                   ],
-                ),
+                  Expanded(
+                    child: DragToMoveArea(
+                      child: const SizedBox(height: double.infinity),
+                    ),
+                  ),
+                  _DesktopWindowButton(
+                    key: const ValueKey<String>('echo-window-minimize'),
+                    label: '最小化窗口',
+                    icon: Icons.remove_rounded,
+                    onPressed: () =>
+                        _runWindowAction('minimize', windowManager.minimize),
+                  ),
+                  _DesktopWindowButton(
+                    key: const ValueKey<String>('echo-window-maximize'),
+                    label: _isMaximized ? '还原窗口' : '最大化窗口',
+                    icon: _isMaximized
+                        ? Icons.filter_none_rounded
+                        : Icons.crop_square_rounded,
+                    onPressed: () => _runWindowAction(
+                      _isMaximized ? 'unmaximize' : 'maximize',
+                      _toggleMaximize,
+                    ),
+                  ),
+                  _DesktopWindowButton(
+                    key: const ValueKey<String>('echo-window-close'),
+                    label: '关闭窗口',
+                    icon: Icons.close_rounded,
+                    isClose: true,
+                    onPressed: () =>
+                        _runWindowAction('close', windowManager.close),
+                  ),
+                  const SizedBox(width: 6),
+                ],
               ),
             ),
-          ),
-          Expanded(child: widget.child),
-        ],
+          );
+          // The shell reserves the header inside its right-hand column. Keep
+          // window controls above the Navigator (also above dialogs) while the
+          // sidebar is free to reach the top edge of the window.
+          return Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              Padding(
+                padding: EdgeInsets.only(
+                  top: splitHeader ? 0 : echoDesktopNavigationHeaderHeight,
+                ),
+                child: child!,
+              ),
+              Positioned(
+                top: 0,
+                left: splitHeader ? echoDesktopSidebarWidth : 0,
+                right: 0,
+                child: titleBar,
+              ),
+            ],
+          );
+        },
       ),
     );
   }

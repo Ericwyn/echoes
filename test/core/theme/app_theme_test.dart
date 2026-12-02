@@ -55,6 +55,36 @@ void main() {
       expect(customColors.ink, defaultColors.ink);
     });
 
+    test(
+      'navigation tint follows the accent without recoloring other chrome',
+      () {
+        for (final brightness in Brightness.values) {
+          final backgrounds = <Color>{};
+          for (final accent in const <Color>[
+            EchoColors.defaultAccent,
+            Color(0xFF2563EB),
+            Color(0xFF6B4AA0),
+            Color(0xFFDC493A),
+          ]) {
+            final colors = AppColorScheme.colorsFor(brightness, accent);
+            final defaults = AppColorScheme.colorsFor(brightness);
+            expect(
+              colors.navigationSurface,
+              Color.alphaBlend(
+                colors.accent.withValues(alpha: 0.10),
+                Color.lerp(colors.canvas, colors.raised, 0.6)!,
+              ),
+            );
+            expect(colors.navigationSurface.a, 1);
+            expect(colors.canvas, defaults.canvas);
+            expect(colors.surface, defaults.surface);
+            backgrounds.add(colors.navigationSurface);
+          }
+          expect(backgrounds, hasLength(4));
+        }
+      },
+    );
+
     test('framework foreground pairs retain WCAG AA contrast', () {
       for (final brightness in Brightness.values) {
         final colors = AppColorScheme.colorsFor(brightness);

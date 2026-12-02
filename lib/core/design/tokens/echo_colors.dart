@@ -154,6 +154,12 @@ class EchoColors extends ThemeExtension<EchoColors> {
     );
   }
 
+  /// A quiet layer tinted by the active theme accent, in light and dark modes.
+  Color get navigationSurface => Color.alphaBlend(
+    accent.withValues(alpha: 0.10),
+    Color.lerp(canvas, raised, 0.6)!,
+  );
+
   /// Returns the WCAG contrast ratio for [foreground] over [background].
   ///
   /// Translucent colors are composited before luminance is measured so this
