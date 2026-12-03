@@ -4,11 +4,16 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = re.search(r'^version:\s*(\S+)', (ROOT / 'pubspec.yaml').read_text(), re.MULTILINE).group(1)
+VERSION = re.search(
+    r'^version:\s*(\S+)',
+    (ROOT / 'pubspec.yaml').read_text(encoding='utf-8'),
+    re.MULTILINE,
+).group(1)
 TAG = f"v{VERSION.split('+', 1)[0]}"
 
 FAKE_GH = r'''#!/usr/bin/env python3
@@ -78,6 +83,24 @@ class ReleaseScriptsTest(unittest.TestCase):
         notes = ROOT / f'docs/releases/{TAG}.md'
         if notes.is_file():
             self.assertEqual(state['notes'], notes.read_text())
+
+    def test_tag_verifier_reads_pubspec_as_utf8(self):
+        environment = dict(os.environ, LC_ALL='C', LANG='C')
+        environment.pop('PYTHONUTF8', None)
+        result = subprocess.run(
+            [
+                sys.executable,
+                '-X',
+                'utf8=0',
+                str(ROOT / 'scripts/verify_release_tag.py'),
+                TAG,
+            ],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_prerelease_tag_creates_a_prerelease(self):
         import shutil

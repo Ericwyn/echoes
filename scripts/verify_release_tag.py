@@ -11,7 +11,11 @@ def main() -> int:
         print("Usage: verify_release_tag.py <tag>", file=sys.stderr)
         return 1
     pubspec = pathlib.Path(__file__).resolve().parents[1] / "pubspec.yaml"
-    match = re.search(r"^version:\s*(\S+)\s*$", pubspec.read_text(), re.MULTILINE)
+    # pubspec.yaml is UTF-8. Always specify the encoding: Windows runners
+    # otherwise decode it with the active code page (cp1252) and can crash.
+    match = re.search(
+        r"^version:\s*(\S+)\s*$", pubspec.read_text(encoding="utf-8"), re.MULTILINE
+    )
     if not match:
         print("Cannot find version in pubspec.yaml", file=sys.stderr)
         return 1
