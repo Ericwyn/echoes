@@ -153,6 +153,7 @@ class ReleaseScriptsTest(unittest.TestCase):
         for platform in ['android', 'linux', 'windows', 'ios']:
             workflow = (ROOT / f'.github/workflows/build_{platform}.yml').read_text()
             self.assertIn("- 'v*'", workflow)
+            self.assertNotIn('branches:', workflow)
             self.assertIn('contents: write', workflow)
             self.assertIn('scripts/verify_release_tag.py', workflow)
             self.assertIn('scripts/publish_release_assets.sh', workflow)
