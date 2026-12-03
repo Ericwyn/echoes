@@ -13,16 +13,19 @@ void main() {
     await file.create(recursive: true);
     await file.writeAsBytes(<int>[1, 2, 3]);
     const url = 'https://music.example.test/cover?id=123&token=secret';
+    const cacheKey = 'cover:v2:stable:server:123:320';
     when(
       () => manager.getSingleFile(url, key: any(named: 'key')),
     ).thenAnswer((_) async => file);
 
-    final uri = await ArtworkFileCache(cacheManager: manager).resolve(url);
+    final uri = await ArtworkFileCache(
+      cacheManager: manager,
+    ).resolve(url, cacheKey: cacheKey);
 
     expect(uri, file.uri);
     expect(uri.toString(), startsWith('file:'));
     expect(uri.toString(), isNot(contains('secret')));
-    verify(() => manager.getSingleFile(url, key: any(named: 'key'))).called(1);
+    verify(() => manager.getSingleFile(url, key: cacheKey)).called(1);
   });
 
   test(

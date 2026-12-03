@@ -29,6 +29,7 @@ class DesktopPlaybackBar extends ConsumerWidget {
           songId: snapshot.songId,
           title: snapshot.title,
           artist: snapshot.artist,
+          albumId: snapshot.albumId,
           artworkReference: snapshot.artworkReference,
           shuffle: snapshot.shuffleEnabled,
           loopMode: snapshot.loopMode,
@@ -87,6 +88,7 @@ class DesktopPlaybackBar extends ConsumerWidget {
                     title: playback.title,
                     artist: playback.artist,
                     artworkReference: playback.artworkReference,
+                    albumId: playback.albumId,
                     artworkSize: tight
                         ? 48
                         : compact
@@ -184,6 +186,7 @@ class _DesktopCurrentTrack extends StatelessWidget {
     required this.title,
     required this.artist,
     required this.artworkReference,
+    required this.albumId,
     required this.artworkSize,
     required this.onPressed,
   });
@@ -191,6 +194,7 @@ class _DesktopCurrentTrack extends StatelessWidget {
   final String title;
   final String artist;
   final String? artworkReference;
+  final String? albumId;
   final double artworkSize;
   final VoidCallback onPressed;
 
@@ -205,6 +209,7 @@ class _DesktopCurrentTrack extends StatelessWidget {
           children: <Widget>[
             EchoArtwork(
               coverArtId: artworkReference,
+              albumId: albumId,
               semanticLabel: '$title 封面',
               size: artworkSize,
               requestSize: 160,

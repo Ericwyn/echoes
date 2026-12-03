@@ -165,6 +165,7 @@ class _FullPlayerPageState extends ConsumerState<FullPlayerPage>
 
     return CoverArtImage(
       coverArtId: song.coverArt,
+      albumId: song.albumId,
       size: size,
       requestSize: 720,
       fit: BoxFit.cover,

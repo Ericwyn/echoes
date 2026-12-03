@@ -630,6 +630,7 @@ class _ArtistAlbumRow extends StatelessWidget {
               dimension: 88,
               child: MediaDetailArtwork(
                 coverArtId: album.coverArt,
+                albumId: album.id,
                 semanticLabel: '${album.name} 封面',
                 heroTag: 'album-cover-${album.id}',
                 requestSize: 320,

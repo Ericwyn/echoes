@@ -259,6 +259,7 @@ class EchoSongRow extends StatelessWidget {
             Positioned.fill(
               child: EchoArtwork(
                 coverArtId: coverArtId ?? song.artworkReference,
+                albumId: song.albumId,
                 semanticLabel: '${song.title} 封面',
                 requestSize: 192,
                 borderRadius: context.echoRadii.detail,

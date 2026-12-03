@@ -311,6 +311,7 @@ class _AlbumIdentityHeader extends StatelessWidget {
               dimension: 112,
               child: MediaDetailArtwork(
                 coverArtId: album.coverArt,
+                albumId: album.id,
                 semanticLabel: '${album.name} 封面',
                 heroTag: 'album-cover-${album.id}',
                 requestSize: 480,
@@ -349,6 +350,7 @@ class _AlbumIdentityHeader extends StatelessWidget {
               aspectRatio: 1,
               child: MediaDetailArtwork(
                 coverArtId: album.coverArt,
+                albumId: album.id,
                 semanticLabel: '${album.name} 封面',
                 heroTag: 'album-cover-${album.id}',
               ),

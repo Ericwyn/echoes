@@ -14,6 +14,7 @@ import '../../data/sources/subsonic_api_client.dart';
 import '../utils/cover_ref_security.dart';
 import '../utils/logger.dart';
 import 'audio_cache_service.dart';
+import 'cover_cache_policy.dart';
 import 'storage_permission_service.dart';
 import '../utils/download_path_utils.dart';
 
@@ -542,9 +543,15 @@ class DownloadService {
     final artist = (task.artist ?? '').trim();
     final album = task.album?.trim();
 
-    // 已经是外部可访问的 URL（非 Navidrome getCoverArt）时，直接沿用。
+    // Trusted URLs are kept for external providers, but Subsonic cover URLs
+    // are migrated back to their stable coverArt id.
     if (hasRawCoverRef && isTrustedCoverUrlRef(rawCoverRef)) {
-      return rawCoverRef;
+      final trustedUrl = extractTrustedCoverUrl(rawCoverRef);
+      final trustedUri = Uri.tryParse(trustedUrl ?? '');
+      final subsonicCoverArtId = trustedUri == null
+          ? null
+          : CoverCachePolicy.subsonicCoverArtIdFromUrl(trustedUri);
+      return subsonicCoverArtId ?? rawCoverRef;
     }
 
     final coverLookupId =
@@ -585,6 +592,8 @@ class DownloadService {
           startAfterSourceId = result.sourceId;
           continue;
         }
+        final stableCoverArtId = sanitizeServerCoverArtId(coverLookupId);
+        if (stableCoverArtId != null) return stableCoverArtId;
       }
 
       Logger.infoWithTag(

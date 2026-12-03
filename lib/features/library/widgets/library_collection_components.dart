@@ -52,6 +52,7 @@ class EchoAlbumTile extends StatelessWidget {
                     borderRadius: context.echoRadii.control,
                     child: CoverArtImage(
                       coverArtId: album.coverArt,
+                      albumId: album.id,
                       requestSize: 420,
                       fit: BoxFit.cover,
                       semanticLabel: '${album.name} 封面',
@@ -153,6 +154,7 @@ class EchoAlbumRow extends StatelessWidget {
               borderRadius: context.echoRadii.detail,
               child: CoverArtImage(
                 coverArtId: album.coverArt,
+                albumId: album.id,
                 size: 72,
                 requestSize: 240,
                 semanticLabel: '${album.name} 封面',

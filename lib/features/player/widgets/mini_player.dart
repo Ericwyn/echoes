@@ -839,6 +839,7 @@ class _MiniPlayerCover extends StatelessWidget {
         borderRadius: context.echoRadii.detail,
         child: CoverArtImage(
           coverArtId: song.artworkReference,
+          albumId: song.albumId,
           size: 48,
           requestSize: 320,
           fit: BoxFit.cover,

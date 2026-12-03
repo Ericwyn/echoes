@@ -119,6 +119,7 @@ class MediaDetailArtwork extends StatelessWidget {
   const MediaDetailArtwork({
     super.key,
     required this.coverArtId,
+    this.albumId,
     required this.semanticLabel,
     this.heroTag,
     this.circular = false,
@@ -126,6 +127,7 @@ class MediaDetailArtwork extends StatelessWidget {
   });
 
   final String? coverArtId;
+  final String? albumId;
   final String semanticLabel;
   final Object? heroTag;
   final bool circular;
@@ -135,6 +137,7 @@ class MediaDetailArtwork extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget artwork = CoverArtImage(
       coverArtId: coverArtId,
+      albumId: albumId,
       requestSize: requestSize,
       fit: BoxFit.cover,
       semanticLabel: semanticLabel,
@@ -243,6 +246,7 @@ class MediaDetailAlbumTile extends StatelessWidget {
             aspectRatio: 1,
             child: MediaDetailArtwork(
               coverArtId: album.coverArt,
+              albumId: album.id,
               semanticLabel: '${album.name} 封面',
               heroTag: 'album-cover-${album.id}',
               requestSize: 480,

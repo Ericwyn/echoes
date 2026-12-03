@@ -28,6 +28,7 @@ import '../core/utils/playback_error_summary.dart';
 import '../core/services/background_playback_advisor.dart';
 import '../core/services/linux_mpris_service.dart';
 import '../core/services/artwork_file_cache.dart';
+import '../core/services/cover_cache_policy.dart';
 import '../core/services/windows_smtc_service.dart';
 import '../core/services/desktop_lifecycle_service.dart';
 import '../core/utils/cover_ref_security.dart';
@@ -772,26 +773,52 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   }
 
   Future<Uri?> _resolveMediaArtwork(PlaybackSnapshot snapshot) async {
-    return _artworkFileCache.resolve(
-      _remoteArtworkUrl(snapshot.artworkReference),
+    final request = _mediaArtworkRequest(
+      snapshot.artworkReference,
+      libraryId: snapshot.libraryId ?? _readActiveLibraryId(),
     );
+    if (request == null) return null;
+    return _artworkFileCache.resolve(request.url, cacheKey: request.cacheKey);
   }
 
-  String? _remoteArtworkUrl(String? artworkReference) {
+  ({String url, String cacheKey})? _mediaArtworkRequest(
+    String? artworkReference, {
+    String? libraryId,
+  }) {
     final reference = artworkReference?.trim() ?? '';
     if (reference.isEmpty) return null;
 
+    final scope = libraryId?.trim() ?? '';
     final directUrl = extractTrustedCoverUrl(reference) ?? reference;
     final directUri = Uri.tryParse(directUrl);
     if (directUri != null &&
         directUri.host.isNotEmpty &&
         (directUri.scheme == 'http' || directUri.scheme == 'https')) {
-      return directUrl;
+      return (
+        url: directUrl,
+        cacheKey: CoverCachePolicy.urlKey(
+          libraryId: scope,
+          url: directUrl,
+          requestSize: CoverCachePolicy.smallRequestSize,
+        ),
+      );
     }
 
     final coverArtId = sanitizeServerCoverArtId(reference);
     if (coverArtId == null) return null;
-    return _apiClient.getCoverArtUrl(coverArtId, size: 512);
+    final url = _apiClient.getCoverArtUrl(
+      coverArtId,
+      size: CoverCachePolicy.smallRequestSize,
+    );
+    if (url.isEmpty) return null;
+    return (
+      url: url,
+      cacheKey: CoverCachePolicy.serverKey(
+        libraryId: scope,
+        coverArtId: coverArtId,
+        requestSize: CoverCachePolicy.smallRequestSize,
+      ),
+    );
   }
 
   void _initConnectivityRetryHandling() {
@@ -2111,7 +2138,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     if (handler == null) return;
 
     final artworkReference = song.artworkReference;
-    final artworkUrl = _remoteArtworkUrl(artworkReference);
+    final artworkRequest = _mediaArtworkRequest(
+      artworkReference,
+      libraryId: _readActiveLibraryId(),
+    );
     final generation = ++_mediaArtworkGeneration;
     final session = _playDebugSession;
     final entryId = state.currentEntryId;
@@ -2128,13 +2158,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         ),
       ),
     );
-    if (artworkUrl == null) return;
+    if (artworkRequest == null) return;
 
     unawaited(
       _publishCachedMediaArtwork(
         song: song,
         artworkReference: artworkReference,
-        artworkUrl: artworkUrl,
+        artworkUrl: artworkRequest.url,
+        artworkCacheKey: artworkRequest.cacheKey,
         generation: generation,
         session: session,
         entryId: entryId,
@@ -2146,11 +2177,15 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     required Song song,
     required String? artworkReference,
     required String artworkUrl,
+    required String artworkCacheKey,
     required int generation,
     required int session,
     required String? entryId,
   }) async {
-    final artworkUri = await _artworkFileCache.resolve(artworkUrl);
+    final artworkUri = await _artworkFileCache.resolve(
+      artworkUrl,
+      cacheKey: artworkCacheKey,
+    );
     if (artworkUri == null ||
         !mounted ||
         generation != _mediaArtworkGeneration ||

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:palette_generator/palette_generator.dart';
 
 import '../core/design/media/echo_media_visuals.dart';
+import '../core/services/cover_cache_policy.dart';
 import '../core/utils/cover_ref_security.dart';
 import 'api_provider.dart';
 import 'library_provider.dart';
@@ -224,12 +225,15 @@ _MediaPaletteResource? _resolvePaletteResource(
   MediaPaletteRequest request,
 ) {
   if (request.kind == MediaPaletteSourceKind.previewUrl) {
-    return _directUrlResource(request.reference);
+    return _directUrlResource(
+      request.reference,
+      libraryId: _activeLibraryId(ref),
+    );
   }
 
   final trustedUrl = extractTrustedCoverUrl(request.reference);
   if (trustedUrl != null) {
-    return _directUrlResource(trustedUrl);
+    return _directUrlResource(trustedUrl, libraryId: _activeLibraryId(ref));
   }
 
   final coverArtId = sanitizeServerCoverArtId(request.reference);
@@ -238,7 +242,8 @@ _MediaPaletteResource? _resolvePaletteResource(
   final activeLibrary = ref.watch(activeLibraryProvider);
   final activeAddress = ref.watch(activeAddressProvider);
   final client = ref.watch(subsonicApiClientProvider);
-  final imageUrl = client.getCoverArtUrl(coverArtId, size: 300);
+  final requestSize = CoverCachePolicy.smallRequestSize;
+  final imageUrl = client.getCoverArtUrl(coverArtId, size: requestSize);
   if (imageUrl.isEmpty) return null;
 
   final sourceId = activeLibrary?.id.trim().isNotEmpty == true
@@ -251,18 +256,36 @@ _MediaPaletteResource? _resolvePaletteResource(
     key: key,
     imageProvider: CachedNetworkImageProvider(
       imageUrl,
-      cacheKey: 'palette:$key',
+      cacheKey: CoverCachePolicy.serverKey(
+        libraryId: sourceId,
+        coverArtId: coverArtId,
+        requestSize: requestSize,
+      ),
     ),
   );
 }
 
-_MediaPaletteResource? _directUrlResource(String rawUrl) {
+_MediaPaletteResource? _directUrlResource(
+  String rawUrl, {
+  required String libraryId,
+}) {
   final normalizedUrl = _normalizeHttpUrl(rawUrl);
   if (normalizedUrl == null) return null;
   return _MediaPaletteResource(
     key: 'url:$normalizedUrl',
-    imageProvider: CachedNetworkImageProvider(normalizedUrl),
+    imageProvider: CachedNetworkImageProvider(
+      normalizedUrl,
+      cacheKey: CoverCachePolicy.urlKey(
+        libraryId: libraryId,
+        url: normalizedUrl,
+        requestSize: CoverCachePolicy.smallRequestSize,
+      ),
+    ),
   );
+}
+
+String _activeLibraryId(Ref ref) {
+  return ref.watch(activeAddressProvider)?.libraryId.trim() ?? '';
 }
 
 String? _normalizeHttpUrl(String value) {

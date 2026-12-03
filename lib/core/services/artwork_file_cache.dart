@@ -13,7 +13,7 @@ class ArtworkFileCache {
 
   final BaseCacheManager _cacheManager;
 
-  Future<Uri?> resolve(String? sourceUrl) async {
+  Future<Uri?> resolve(String? sourceUrl, {String? cacheKey}) async {
     final url = sourceUrl?.trim() ?? '';
     final uri = Uri.tryParse(url);
     if (uri == null ||
@@ -23,7 +23,9 @@ class ArtworkFileCache {
     }
 
     try {
-      final key = 'echo-artwork-${sha256.convert(utf8.encode(url))}';
+      final key = cacheKey?.trim().isNotEmpty == true
+          ? cacheKey!.trim()
+          : 'echo-artwork-${sha256.convert(utf8.encode(url))}';
       final file = await _cacheManager.getSingleFile(url, key: key);
       if (!await file.exists() || await file.length() == 0) return null;
       return file.uri;

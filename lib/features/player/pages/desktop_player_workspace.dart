@@ -247,6 +247,7 @@ class _DesktopArtworkPane extends StatelessWidget {
             aspectRatio: 1,
             child: EchoArtwork(
               coverArtId: song.artworkReference,
+              albumId: song.albumId,
               semanticLabel: '${song.title} 封面',
               requestSize: 600,
               borderRadius: context.echoRadii.scene,
@@ -313,6 +314,7 @@ class _DesktopWorkspaceHeader extends StatelessWidget {
         if (compact) ...<Widget>[
           EchoArtwork(
             coverArtId: song.artworkReference,
+            albumId: song.albumId,
             semanticLabel: '${song.title} 封面',
             size: 56,
             requestSize: 160,

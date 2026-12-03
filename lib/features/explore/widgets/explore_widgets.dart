@@ -166,6 +166,7 @@ class ExploreLibrarySongRow extends StatelessWidget {
               borderRadius: context.echoRadii.detail,
               child: CoverArtImage(
                 coverArtId: song.coverArt,
+                albumId: song.albumId,
                 size: 52,
                 requestSize: 208,
                 semanticLabel: '${song.title} 封面',

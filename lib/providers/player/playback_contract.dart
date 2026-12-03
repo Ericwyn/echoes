@@ -45,6 +45,7 @@ class PlaybackSnapshot {
     required this.title,
     required this.artist,
     required this.album,
+    this.albumId,
     required this.artworkReference,
     required this.position,
     this.bufferedPosition = Duration.zero,
@@ -88,6 +89,7 @@ class PlaybackSnapshot {
       title: metadata?.title ?? '',
       artist: metadata?.artist ?? '',
       album: metadata?.album ?? '',
+      albumId: song?.albumId,
       artworkReference: metadata?.artworkReference,
       position: state.position,
       bufferedPosition: state.bufferedPosition,
@@ -124,6 +126,7 @@ class PlaybackSnapshot {
   final String title;
   final String artist;
   final String album;
+  final String? albumId;
   final String? artworkReference;
   final Duration position;
   final Duration bufferedPosition;

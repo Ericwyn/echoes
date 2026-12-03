@@ -197,6 +197,7 @@ class DiscoverRecentAlbumCard extends StatelessWidget {
                   borderRadius: context.echoRadii.surface,
                   child: CoverArtImage(
                     coverArtId: album.coverArt,
+                    albumId: album.id,
                     size: artworkSize,
                     requestSize: 320,
                     fit: BoxFit.cover,

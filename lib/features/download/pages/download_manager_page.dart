@@ -257,13 +257,44 @@ class _DownloadTaskList extends ConsumerWidget {
   }
 }
 
-class _DownloadTaskRow extends ConsumerWidget {
+class _DownloadTaskRow extends ConsumerStatefulWidget {
   const _DownloadTaskRow({required this.task});
 
   final DownloadTask task;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_DownloadTaskRow> createState() => _DownloadTaskRowState();
+}
+
+class _DownloadTaskRowState extends ConsumerState<_DownloadTaskRow> {
+  @override
+  void initState() {
+    super.initState();
+    _scheduleCoverMigration();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DownloadTaskRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.task.status != widget.task.status ||
+        oldWidget.task.coverArt != widget.task.coverArt) {
+      _scheduleCoverMigration();
+    }
+  }
+
+  void _scheduleCoverMigration() {
+    if (widget.task.status != DownloadTaskStatus.completed) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        ref.read(downloadServiceProvider).ensureTaskCoverCached(widget.task),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final task = widget.task;
     final streamedProgress = ref.watch(
       downloadProgressProvider.select((state) => state.valueOrNull?[task.id]),
     );

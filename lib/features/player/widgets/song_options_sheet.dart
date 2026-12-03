@@ -210,6 +210,7 @@ class _SongSummary extends StatelessWidget {
               dimension: context.echoInteraction.minimumTouchTarget,
               child: EchoArtwork(
                 coverArtId: song.artworkReference,
+                albumId: song.albumId,
                 semanticLabel: '${song.title} 封面',
                 size: context.echoInteraction.minimumTouchTarget,
                 requestSize: 192,

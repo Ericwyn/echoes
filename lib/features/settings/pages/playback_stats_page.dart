@@ -342,6 +342,7 @@ class _TopSongsList extends StatelessWidget {
           _RankedRow(
             rank: index + 1,
             coverArtId: items[index].song.coverArt,
+            albumId: items[index].song.albumId,
             title: items[index].song.title,
             subtitle: _buildSongSubtitle(items[index]),
             value: '${_formatInteger(items[index].playCount)} 次',
@@ -392,6 +393,7 @@ class _TopAlbumsList extends StatelessWidget {
           _RankedRow(
             rank: index + 1,
             coverArtId: items[index].coverArtId,
+            albumId: items[index].albumId,
             title: items[index].albumName,
             subtitle:
                 '${items[index].artistName ?? '未知歌手'} · '
@@ -410,6 +412,7 @@ class _RankedRow extends StatelessWidget {
     required this.subtitle,
     required this.value,
     this.coverArtId,
+    this.albumId,
     this.icon,
   });
 
@@ -418,6 +421,7 @@ class _RankedRow extends StatelessWidget {
   final String subtitle;
   final String value;
   final String? coverArtId;
+  final String? albumId;
   final IconData? icon;
 
   @override
@@ -454,6 +458,7 @@ class _RankedRow extends StatelessWidget {
                             borderRadius: context.echoRadii.detail,
                             child: CoverArtImage(
                               coverArtId: coverArtId,
+                              albumId: albumId,
                               size: 48,
                               requestSize: 192,
                               semanticLabel: '$title 封面',
@@ -549,6 +554,7 @@ class _AlbumCollection extends StatelessWidget {
                       borderRadius: context.echoRadii.detail,
                       child: CoverArtImage(
                         coverArtId: album.coverArt,
+                        albumId: album.id,
                         size: 48,
                         requestSize: 192,
                         semanticLabel: '${album.name} 封面',
