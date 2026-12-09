@@ -153,6 +153,7 @@ class _ArtistDetailPageState extends ConsumerState<ArtistDetailPage> {
                             : () => ref
                                   .read(playbackCommandsProvider)
                                   .playQueue(songs),
+                        isTopSongsLoading: topSongsAsync.isLoading,
                       ),
                     ),
                     if (loadFailed)
@@ -275,7 +276,7 @@ class _ArtistDetailPageState extends ConsumerState<ArtistDetailPage> {
               ),
             );
           },
-          loading: () => const _TopSongsSkeleton(),
+          loading: () => const SizedBox.shrink(),
           error: (error, stackTrace) => Padding(
             padding: EdgeInsets.fromLTRB(
               context.echoSpacing.md,
@@ -496,6 +497,7 @@ class _ArtistIdentityHeader extends StatelessWidget {
     required this.albumCount,
     required this.onToggleStarred,
     required this.onPlay,
+    required this.isTopSongsLoading,
   });
 
   final String artistName;
@@ -504,6 +506,7 @@ class _ArtistIdentityHeader extends StatelessWidget {
   final int albumCount;
   final VoidCallback onToggleStarred;
   final VoidCallback? onPlay;
+  final bool isTopSongsLoading;
 
   @override
   Widget build(BuildContext context) {
@@ -520,10 +523,21 @@ class _ArtistIdentityHeader extends StatelessWidget {
               children: <Widget>[
                 Semantics(
                   header: true,
-                  child: Text(
-                    artistName,
-                    textAlign: wide ? TextAlign.start : TextAlign.center,
-                    style: context.echoTypography.display,
+                  child: Wrap(
+                    alignment: wide
+                        ? WrapAlignment.start
+                        : WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: context.echoSpacing.xs,
+                    runSpacing: context.echoSpacing.xxs,
+                    children: <Widget>[
+                      Text(
+                        artistName,
+                        textAlign: wide ? TextAlign.start : TextAlign.center,
+                        style: context.echoTypography.display,
+                      ),
+                      if (isTopSongsLoading) const _TopSongsLoadingLabel(),
+                    ],
                   ),
                 ),
                 SizedBox(height: context.echoSpacing.sm),
@@ -669,28 +683,27 @@ class _ArtistAlbumRow extends StatelessWidget {
   }
 }
 
-class _TopSongsSkeleton extends StatelessWidget {
-  const _TopSongsSkeleton();
+class _TopSongsLoadingLabel extends StatelessWidget {
+  const _TopSongsLoadingLabel();
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.all(context.echoSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final color = context.echoColors.muted;
+    return Semantics(
+      liveRegion: true,
+      label: '正在加载热门歌曲',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const EchoSkeleton.line(width: 160, height: 24),
-          SizedBox(height: context.echoSpacing.md),
-          for (var index = 0; index < 3; index++) ...<Widget>[
-            Row(
-              children: <Widget>[
-                const EchoSkeleton.circle(),
-                SizedBox(width: context.echoSpacing.sm),
-                const Expanded(child: EchoSkeleton.line(height: 18)),
-              ],
-            ),
-            SizedBox(height: context.echoSpacing.sm),
-          ],
+          SizedBox.square(
+            dimension: 12,
+            child: CircularProgressIndicator(strokeWidth: 1.5, color: color),
+          ),
+          SizedBox(width: context.echoSpacing.xxs),
+          Text(
+            '热门歌曲加载中',
+            style: context.echoTypography.metadata.copyWith(color: color),
+          ),
         ],
       ),
     );

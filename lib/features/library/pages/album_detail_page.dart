@@ -16,6 +16,7 @@ import '../../player/widgets/song_options_sheet.dart';
 import '../utils/library_sorting.dart';
 import '../widgets/album_options_sheet.dart';
 import '../widgets/media_detail_components.dart';
+import 'artist_detail_page.dart';
 
 class AlbumDetailPage extends ConsumerStatefulWidget {
   const AlbumDetailPage({
@@ -108,6 +109,7 @@ class _AlbumDetailPageState extends ConsumerState<AlbumDetailPage> {
 
             final album = detail.album;
             final songs = sortSongs(detail.songs, _sortOption);
+            final artistId = _resolveArtistId(album, detail.songs);
             final compact =
                 MediaQuery.sizeOf(context).width <
                 context.echoBreakpoints.medium;
@@ -133,6 +135,9 @@ class _AlbumDetailPageState extends ConsumerState<AlbumDetailPage> {
                         onDownload: songs.isEmpty
                             ? null
                             : () => _downloadAlbum(songs),
+                        onArtistPressed: artistId == null
+                            ? null
+                            : () => _openArtist(artistId),
                       ),
                     ),
                     if (loadFailed)
@@ -274,6 +279,37 @@ class _AlbumDetailPageState extends ConsumerState<AlbumDetailPage> {
       );
     }
   }
+
+  String? _resolveArtistId(Album album, List<Song> songs) {
+    final albumArtistId = album.artistId?.trim();
+    if (albumArtistId != null && albumArtistId.isNotEmpty) {
+      return albumArtistId;
+    }
+
+    final albumArtist = album.artist?.trim();
+    for (final song in songs) {
+      final songArtistId = song.artistId?.trim();
+      if (songArtistId == null || songArtistId.isEmpty) continue;
+      if (albumArtist == null ||
+          albumArtist.isEmpty ||
+          song.artist?.trim() == albumArtist) {
+        return songArtistId;
+      }
+    }
+    return null;
+  }
+
+  void _openArtist(String artistId) {
+    Navigator.of(context).push<void>(
+      EchoPageRoute<void>(
+        context: context,
+        builder: (_) => ArtistDetailPage(
+          artistId: artistId,
+          branchIndex: widget.branchIndex,
+        ),
+      ),
+    );
+  }
 }
 
 class _AlbumIdentityHeader extends StatelessWidget {
@@ -283,6 +319,7 @@ class _AlbumIdentityHeader extends StatelessWidget {
     required this.onPlay,
     required this.onToggleStarred,
     required this.onDownload,
+    required this.onArtistPressed,
   });
 
   final Album album;
@@ -290,6 +327,7 @@ class _AlbumIdentityHeader extends StatelessWidget {
   final VoidCallback? onPlay;
   final VoidCallback onToggleStarred;
   final VoidCallback? onDownload;
+  final VoidCallback? onArtistPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -335,6 +373,7 @@ class _AlbumIdentityHeader extends StatelessWidget {
                       onToggleStarred: onToggleStarred,
                       onDownload: onDownload,
                     ),
+                    onArtistPressed: onArtistPressed,
                   ),
                 ],
               ),
@@ -365,6 +404,7 @@ class _AlbumIdentityHeader extends StatelessWidget {
               onToggleStarred: onToggleStarred,
               onDownload: onDownload,
             ),
+            onArtistPressed: onArtistPressed,
           );
 
           return Padding(
@@ -399,12 +439,14 @@ class _AlbumInformation extends StatelessWidget {
     required this.songs,
     this.actions,
     this.compact = false,
+    this.onArtistPressed,
   });
 
   final Album album;
   final List<Song> songs;
   final Widget? actions;
   final bool compact;
+  final VoidCallback? onArtistPressed;
 
   @override
   Widget build(BuildContext context) {
@@ -437,19 +479,11 @@ class _AlbumInformation extends StatelessWidget {
           SizedBox(
             height: compact ? context.echoSpacing.xxs : context.echoSpacing.xs,
           ),
-          Text(
+          _AlbumArtistLabel(
             artist,
-            maxLines: compact && !showFullText ? 2 : null,
-            overflow: compact && !showFullText
-                ? TextOverflow.ellipsis
-                : TextOverflow.visible,
-            style:
-                (compact
-                        ? context.echoTypography.body.copyWith(
-                            fontWeight: FontWeight.w600,
-                          )
-                        : context.echoTypography.title)
-                    .copyWith(color: context.echoColors.muted),
+            compact: compact,
+            showFullText: showFullText,
+            onPressed: onArtistPressed,
           ),
         ],
         SizedBox(
@@ -475,6 +509,62 @@ class _AlbumInformation extends StatelessWidget {
           actions!,
         ],
       ],
+    );
+  }
+}
+
+class _AlbumArtistLabel extends StatelessWidget {
+  const _AlbumArtistLabel(
+    this.artist, {
+    required this.compact,
+    required this.showFullText,
+    this.onPressed,
+  });
+
+  final String artist;
+  final bool compact;
+  final bool showFullText;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Text(
+      artist,
+      maxLines: compact && !showFullText ? 2 : null,
+      overflow: compact && !showFullText
+          ? TextOverflow.ellipsis
+          : TextOverflow.visible,
+      style:
+          (compact
+                  ? context.echoTypography.body.copyWith(
+                      fontWeight: FontWeight.w600,
+                    )
+                  : context.echoTypography.title)
+              .copyWith(color: context.echoColors.muted),
+    );
+
+    if (onPressed == null) return text;
+
+    return EchoPressable(
+      semanticLabel: '查看歌手：$artist',
+      onPressed: onPressed,
+      minimumSize: Size.zero,
+      borderRadius: context.echoRadii.control,
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: context.echoSpacing.xxs),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Flexible(child: text),
+            SizedBox(width: context.echoSpacing.xxs),
+            Icon(
+              AppIcons.chevronRight,
+              size: 18,
+              color: context.echoColors.muted,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
