@@ -208,8 +208,10 @@ class _DesktopPlayerWorkspaceState
                 enabled: !showLyrics,
                 child: ExcludeFocus(
                   excluding: showLyrics,
-                  child: const _DesktopQueuePanel(
-                    key: ValueKey<String>('desktop-queue'),
+                  child: _DesktopQueuePanel(
+                    key: const ValueKey<String>('desktop-queue'),
+                    onOpenArtist: widget.onOpenArtist,
+                    onOpenAlbum: widget.onOpenAlbum,
                   ),
                 ),
               )
@@ -529,7 +531,14 @@ class _WorkspaceTab extends StatelessWidget {
 }
 
 class _DesktopQueuePanel extends ConsumerStatefulWidget {
-  const _DesktopQueuePanel({super.key});
+  const _DesktopQueuePanel({
+    super.key,
+    required this.onOpenArtist,
+    required this.onOpenAlbum,
+  });
+
+  final ValueChanged<String>? onOpenArtist;
+  final ValueChanged<String>? onOpenAlbum;
 
   @override
   ConsumerState<_DesktopQueuePanel> createState() => _DesktopQueuePanelState();
@@ -640,6 +649,9 @@ class _DesktopQueuePanelState extends ConsumerState<_DesktopQueuePanel> {
                     return showSongOptionsSheet(
                       context: rowContext,
                       song: song,
+                      // 队列与桌面内容区是同级组件，不能用行上下文打开详情页。
+                      onOpenArtist: widget.onOpenArtist,
+                      onOpenAlbum: widget.onOpenAlbum,
                       extraActions: <SongAction>[
                         SongAction(
                           id: 'playback.queue.remove-entry',

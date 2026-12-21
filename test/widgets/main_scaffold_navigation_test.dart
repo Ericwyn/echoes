@@ -3,8 +3,14 @@ import 'dart:async';
 import 'package:echoes/core/theme/app_theme.dart';
 import 'package:echoes/core/design/echo_design.dart';
 import 'package:echoes/core/navigation/route_return.dart';
+import 'package:echoes/data/models/music_library.dart';
 import 'package:echoes/data/models/song.dart';
+import 'package:echoes/data/repositories/library_repository.dart';
+import 'package:echoes/features/library/pages/album_detail_page.dart';
+import 'package:echoes/features/library/pages/artist_detail_page.dart';
 import 'package:echoes/providers/api_provider.dart';
+import 'package:echoes/providers/library_provider.dart';
+import 'package:echoes/providers/music_provider.dart';
 import 'package:echoes/providers/navigation_provider.dart';
 import 'package:echoes/providers/player_provider.dart';
 import 'package:echoes/providers/palette_provider.dart';
@@ -654,6 +660,68 @@ void main() {
       },
     );
 
+    testWidgets('desktop queue details stay in the browse navigator', (
+      tester,
+    ) async {
+      final current = Song(id: 'current', title: 'Current song');
+      final queued = Song(
+        id: 'queued',
+        title: 'Queued song',
+        album: 'Queued album',
+        albumId: 'album-id',
+        artist: 'Queued artist',
+        artistId: 'artist-id',
+      );
+      await _pumpMainScaffold(
+        tester,
+        size: const Size(1440, 900),
+        showDesktopPlayer: true,
+        playerState: PlayerState(
+          currentSong: current,
+          queue: <Song>[current, queued],
+          currentIndex: 0,
+        ),
+        overrides: [
+          libraryRepositoryProvider.overrideWithValue(
+            _EmptyLibraryRepository(),
+          ),
+          albumDetailProvider.overrideWith((ref, id) async => null),
+          artistDetailProvider.overrideWith((ref, id) async => null),
+        ],
+      );
+
+      Future<void> openQueueDetail(String label) async {
+        await tester.tap(find.bySemanticsLabel('打开播放队列'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('Queued song，更多操作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('echo-desktop-sidebar-songs')),
+          findsOneWidget,
+        );
+        expect(find.bySemanticsLabel('打开播放队列'), findsOneWidget);
+      }
+
+      await openQueueDetail('专辑：Queued album');
+      final album = tester.widget<AlbumDetailPage>(
+        find.byType(AlbumDetailPage),
+      );
+      expect(album.albumId, queued.albumId);
+
+      await tester.tap(find.byKey(const ValueKey<String>('echo-desktop-back')));
+      await tester.pumpAndSettle();
+      expect(find.text('Desktop Music Flow'), findsOneWidget);
+
+      await openQueueDetail('歌手：Queued artist');
+      final artist = tester.widget<ArtistDetailPage>(
+        find.byType(ArtistDetailPage),
+      );
+      expect(artist.artistId, queued.artistId);
+    });
+
     testWidgets(
       'desktop workspace keeps queue state when returning to browse',
       (tester) async {
@@ -1159,6 +1227,11 @@ Future<_MainScaffoldHarness> _pumpMainScaffold(
     container: container,
     showExplore: showExplore,
   );
+}
+
+class _EmptyLibraryRepository extends Fake implements LibraryRepository {
+  @override
+  Stream<List<MusicLibrary>> watchLibraries() => Stream.value(const []);
 }
 
 class _MainScaffoldHarness {

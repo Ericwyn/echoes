@@ -22,6 +22,8 @@ enum SongOptionsSheetMode { full, offlineOnly }
 Future<void> showSongOptionsSheet({
   required BuildContext context,
   required Song song,
+  ValueChanged<String>? onOpenArtist,
+  ValueChanged<String>? onOpenAlbum,
   bool useRootNavigator = true,
   List<SongAction> extraActions = const <SongAction>[],
   SongOptionsSheetMode mode = SongOptionsSheetMode.full,
@@ -35,6 +37,8 @@ Future<void> showSongOptionsSheet({
       final sheet = _SongOptionsSheet(
         hostContext: context,
         song: song,
+        onOpenArtist: onOpenArtist,
+        onOpenAlbum: onOpenAlbum,
         extraActions: extraActions,
         mode: mode,
       );
@@ -52,12 +56,16 @@ class _SongOptionsSheet extends ConsumerWidget {
   const _SongOptionsSheet({
     required this.hostContext,
     required this.song,
+    required this.onOpenArtist,
+    required this.onOpenAlbum,
     required this.extraActions,
     required this.mode,
   });
 
   final BuildContext hostContext;
   final Song song;
+  final ValueChanged<String>? onOpenArtist;
+  final ValueChanged<String>? onOpenAlbum;
   final List<SongAction> extraActions;
   final SongOptionsSheetMode mode;
 
@@ -80,6 +88,8 @@ class _SongOptionsSheet extends ConsumerWidget {
       container: ProviderScope.containerOf(hostContext, listen: false),
       hostContext: hostContext,
       song: song,
+      onOpenArtist: onOpenArtist,
+      onOpenAlbum: onOpenAlbum,
       currentSongId: currentSongId,
       libraryId: libraryId,
       embedConfig: embedConfig,

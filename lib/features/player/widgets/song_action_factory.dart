@@ -36,6 +36,8 @@ class SongActionFactory {
     required bool offlineOnly,
     required List<SongAction> extraActions,
     required Future<void> Function() openPlaylistPicker,
+    ValueChanged<String>? onOpenArtist,
+    ValueChanged<String>? onOpenAlbum,
   }) {
     final isCurrentSong = currentSongId == song.id;
     final canDownload = libraryId.isNotEmpty;
@@ -166,6 +168,10 @@ class SongActionFactory {
         title: '歌手：$artistName',
         isAvailable: song.artistId?.trim().isNotEmpty == true,
         onPressed: () async {
+          if (onOpenArtist != null) {
+            onOpenArtist(song.artistId!);
+            return;
+          }
           await Navigator.of(hostContext).push<void>(
             EchoPageRoute<void>(
               context: hostContext,
@@ -187,6 +193,10 @@ class SongActionFactory {
         title: '专辑：$albumName',
         isAvailable: song.albumId?.trim().isNotEmpty == true,
         onPressed: () async {
+          if (onOpenAlbum != null) {
+            onOpenAlbum(song.albumId!);
+            return;
+          }
           await Navigator.of(hostContext).push<void>(
             EchoPageRoute<void>(
               context: hostContext,
