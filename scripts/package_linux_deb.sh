@@ -5,7 +5,7 @@ project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # Allows packaging a bundle built with a non-default Flutter build directory.
 bundle_dir="${ECHO_LINUX_BUNDLE_DIR:-$project_root/build/linux/x64/release/bundle}"
 desktop_file="$project_root/packaging/linux/com.az1n.echoes.desktop"
-icon_file="$project_root/assets/tray_icon.png"
+icon_asset="data/flutter_assets/assets/linux_app_icon.png"
 output_dir="${1:-$project_root/build/linux/packages}"
 
 if [[ ! -x "$bundle_dir/echoes" ]]; then
@@ -37,6 +37,7 @@ required_bundle_files=(
   "data/flutter_assets/NOTICES.Z"
   "data/flutter_assets/version.json"
   "data/flutter_assets/assets/tray_icon.png"
+  "$icon_asset"
 )
 for relative_path in "${required_bundle_files[@]}"; do
   if [[ ! -s "$bundle_dir/$relative_path" ]]; then
@@ -69,7 +70,7 @@ install -d \
 cp -a "$bundle_dir/." "$package_root/opt/echoes/"
 install -m 0644 "$desktop_file" \
   "$package_root/usr/share/applications/com.az1n.echoes.desktop"
-install -m 0644 "$icon_file" \
+install -m 0644 "$bundle_dir/$icon_asset" \
   "$package_root/usr/share/icons/hicolor/192x192/apps/echoes.png"
 
 # media_kit dynamically loads libmpv.so.2 or libmpv.so.1. Prefer the newer

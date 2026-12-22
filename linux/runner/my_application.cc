@@ -84,7 +84,8 @@ static void my_application_activate(GApplication* application) {
   // Set the GTK window icon from its bundled asset so task switchers can show
   // the app icon even when Echoes is launched directly from the executable.
   g_autofree gchar* icon_path = g_build_filename(
-      fl_dart_project_get_assets_path(project), "assets", "tray_icon.png", nullptr);
+      fl_dart_project_get_assets_path(project), "assets", "linux_app_icon.png",
+      nullptr);
   g_autoptr(GError) icon_error = nullptr;
   if (!gtk_window_set_icon_from_file(window, icon_path, &icon_error)) {
     g_warning("Unable to load Echoes window icon %s: %s", icon_path,

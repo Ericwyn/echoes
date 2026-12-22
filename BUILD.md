@@ -96,6 +96,8 @@ bash scripts/package_linux_deb.sh
 
 Linux GTK 应用 ID 与安装的 `com.az1n.echoes.desktop` 对齐，窗口和应用菜单按系统语言显示 Echoes 或“回响”；DEB 提供应用菜单项、桌面图标和系统媒体面板身份。便携 bundle 内的 `echoes` 可执行文件也会设置窗口图标和标题。Ubuntu 托盘中键可触发“显示应用名”；双击激活还取决于托盘宿主与系统 Ayatana 库是否提供 `Activate`，Ubuntu 22.04 的 0.5.90 库不提供该方法，菜单中的显示项仍可使用。
 
+Linux Dock、应用菜单和便携版窗口共用 `assets/linux_app_icon.png`，托盘仍使用 `assets/tray_icon.png`。桌面图标在 192 px 画布四边各留 6 px 透明边距，对应 64 px 图标位每边留 2 px。修改 `assets/echo_icon.svg` 后，用 `/usr/bin/python3 scripts/generate_linux_app_icon.py` 重新生成并提交 PNG（需要 PyGObject、GdkPixbuf 和 SVG 加载器，常规构建无需执行）。
+
 ## Windows x64：EXE 安装包与便携 ZIP
 
 Windows 构建需要 Visual Studio 的 C++ 桌面开发工具和 Windows SDK，打包需要 Inno Setup 6。在 PowerShell 中执行：

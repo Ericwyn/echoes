@@ -133,6 +133,8 @@ flutter:
   assets:
     - assets/tray_icon.png
     - assets/tray_icon.ico
+    - path: assets/linux_app_icon.png
+      platforms: [linux]
 
   # To add assets to your application, add an assets section, like this:
   # assets:
