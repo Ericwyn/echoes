@@ -40,6 +40,7 @@ import 'download_provider.dart';
 import 'audio_cache_provider.dart';
 import 'crossfade_provider.dart';
 import 'gd_music_provider.dart';
+import 'lyrics_cover_provider.dart';
 import '../providers/auth_provider.dart';
 
 export 'player/player_state.dart';
@@ -760,7 +761,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     try {
       await service.updateSnapshot(initialSnapshot);
       await service.start();
-      if (!mounted) await service.dispose();
+      if (!mounted) {
+        await service.dispose();
+        return;
+      }
     } catch (error) {
       Logger.warnWithTag('MPRIS', 'session bus adapter unavailable', error);
       if (identical(_linuxMprisService, service)) {
@@ -769,6 +773,16 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         _linuxMprisService = null;
       }
       await service.dispose();
+      return;
+    }
+
+    // currentLyricsProvider 依赖 playerProvider。由媒体会话独立订阅，
+    // 避免给播放器自身建立反向依赖，且无需打开歌词面板。
+    try {
+      final lyrics = bindLinuxMprisLyrics(_ref.container, service);
+      _ref.onDispose(lyrics.close);
+    } catch (error) {
+      Logger.warnWithTag('MPRIS', 'lyrics subscription unavailable', error);
     }
   }
 

@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:crypto/crypto.dart';
 import 'package:dbus/dbus.dart';
 import 'package:just_audio/just_audio.dart' show LoopMode;
 
-import '../constants/app_identity.dart';
+import '../../data/models/structured_lyrics.dart';
 import '../../providers/player/playback_contract.dart';
+import '../constants/app_identity.dart';
 import '../utils/logger.dart';
 
 const _mprisRootInterface = 'org.mpris.MediaPlayer2';
@@ -19,6 +21,27 @@ const _mprisNoTrackPath = '/org/mpris/MediaPlayer2/TrackList/NoTrack';
 // enabled state. GNOME removes the media card when CanPlay becomes false, so
 // retain it while a selected track is changing source, loading or buffering.
 bool _mprisCanPlay(PlaybackSnapshot snapshot) => snapshot.songId != null;
+
+// Desktop Lyric 只要看到 asText 就不再查找歌词，因此不发送空白或无时间轴的文本。
+String? _syncedLrc(StructuredLyrics? lyrics) {
+  if (lyrics == null || !lyrics.synced) return null;
+  final buffer = StringBuffer();
+  final lineBreaks = RegExp(r'[\x00\r\n]+');
+  var hasText = false;
+  for (final line in lyrics.lines) {
+    final start = line.startMs;
+    if (start == null) continue;
+    final ms = max(0, start + lyrics.offsetMs);
+    final minutes = (ms ~/ 60000).toString().padLeft(2, '0');
+    final seconds = (ms ~/ 1000 % 60).toString().padLeft(2, '0');
+    final fraction = (ms % 1000).toString().padLeft(3, '0');
+    final text = line.value.replaceAll(lineBreaks, ' ').trim();
+    // 保留带时间戳的空行，让间奏可以清空上一句。
+    if (text.isNotEmpty) hasText = true;
+    buffer.writeln('[$minutes:$seconds.$fraction]$text');
+  }
+  return hasText ? buffer.toString() : null;
+}
 
 typedef LinuxMprisArtworkResolver =
     Future<Uri?> Function(PlaybackSnapshot snapshot);
@@ -41,6 +64,7 @@ class LinuxMprisService {
   _MprisObject? _object;
   var _remoteSeekCount = 0;
   Uri? _artworkUri;
+  String? _lyrics;
   int _artworkGeneration = 0;
 
   bool get isStarted => _client != null && _object != null;
@@ -74,10 +98,13 @@ class LinuxMprisService {
 
   Future<void> updateSnapshot(PlaybackSnapshot snapshot) async {
     final previous = _snapshot;
-    final artworkChanged =
+    final songChanged =
         previous.libraryId != snapshot.libraryId ||
+        previous.songId != snapshot.songId;
+    if (songChanged) _lyrics = null;
+    final artworkChanged =
+        songChanged ||
         previous.sourceGeneration != snapshot.sourceGeneration ||
-        previous.songId != snapshot.songId ||
         previous.entryId != snapshot.entryId ||
         previous.artworkReference != snapshot.artworkReference;
     if (artworkChanged) {
@@ -92,6 +119,14 @@ class LinuxMprisService {
       await object.updateSnapshot(snapshot);
     }
     if (artworkChanged) unawaited(_resolveArtwork(snapshot));
+  }
+
+  Future<void> updateLyrics(StructuredLyrics? lyrics) async {
+    if (_snapshot.songId == null) return;
+    final lrc = _syncedLrc(lyrics);
+    if (_lyrics == lrc) return;
+    _lyrics = lrc;
+    await _object?.emitMetadataChanged();
   }
 
   Future<void> _resolveArtwork(PlaybackSnapshot snapshot) async {
@@ -230,6 +265,7 @@ class LinuxMprisService {
     final metadata = <String, DBusValue>{
       'mpris:trackid': DBusObjectPath(_currentTrackPath ?? _mprisNoTrackPath),
       'xesam:title': DBusString(_snapshot.title),
+      if (_lyrics != null) 'xesam:asText': DBusString(_lyrics!),
     };
     if (_snapshot.artist.isNotEmpty) {
       metadata['xesam:artist'] = DBusArray(DBusSignature('s'), <DBusValue>[
@@ -329,7 +365,8 @@ class _MprisObject extends DBusObject {
     if (oldShuffle != next.shuffleEnabled) {
       changed['Shuffle'] = DBusBoolean(next.shuffleEnabled);
     }
-    if (oldTrack != service._currentTrackPath ||
+    if (old.songId != next.songId ||
+        oldTrack != service._currentTrackPath ||
         old.title != next.title ||
         old.artist != next.artist ||
         old.album != next.album ||

@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/services/linux_mpris_service.dart';
+import '../core/utils/logger.dart';
 import '../data/models/provider_config.dart';
 import '../data/models/lyrics.dart';
 import '../data/repositories/lyrics_repository.dart';
@@ -166,6 +169,22 @@ final currentLyricsProvider = FutureProvider<Lyrics?>((ref) async {
     duration: song.duration != null ? Duration(seconds: song.duration!) : null,
   );
 });
+
+/// 使用与歌词面板相同的异步结果，切歌后旧请求的返回值由 FutureProvider 丢弃。
+ProviderSubscription<AsyncValue<Lyrics?>> bindLinuxMprisLyrics(
+  ProviderContainer container,
+  LinuxMprisService service,
+) => container.listen(currentLyricsProvider, (_, next) {
+  // Riverpod 在重新加载时可能保留上一首歌的数据。
+  if (next.isLoading) return;
+  unawaited(
+    service.updateLyrics(next.asData?.value?.getBest()).catchError((
+      Object error,
+    ) {
+      Logger.warnWithTag('MPRIS', 'failed to publish lyrics', error);
+    }),
+  );
+}, fireImmediately: true);
 
 // ======== 封面相关 Providers ========
 

@@ -2,11 +2,22 @@ import 'dart:async';
 
 import 'package:dbus/dbus.dart';
 import 'package:echoes/core/services/linux_mpris_service.dart';
+import 'package:echoes/core/utils/lrc_parser.dart';
+import 'package:echoes/data/models/lyrics.dart';
+import 'package:echoes/data/models/lyrics_line.dart';
 import 'package:echoes/data/models/song.dart';
-import 'package:echoes/providers/player/playback_contract.dart';
-import 'package:echoes/providers/player/player_state.dart';
+import 'package:echoes/data/models/structured_lyrics.dart';
+import 'package:echoes/data/repositories/lyrics_repository.dart';
+import 'package:echoes/providers/lyrics_cover_provider.dart';
+import 'package:echoes/providers/player_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' show LoopMode, ProcessingState;
+import 'package:mocktail/mocktail.dart';
+
+import '../../features/player/test_player_notifier.dart';
+
+class _LyricsRepository extends Mock implements LyricsRepository {}
 
 const _busName = 'org.mpris.MediaPlayer2.echoes';
 const _objectPath = '/org/mpris/MediaPlayer2';
@@ -14,6 +25,135 @@ const _playerInterface = 'org.mpris.MediaPlayer2.Player';
 const _propertiesInterface = 'org.freedesktop.DBus.Properties';
 
 void main() {
+  test(
+    'publishes timed LRC once and leaves fallback available without it',
+    () async {
+      final service = LinuxMprisService(commands: _RecordingPlaybackCommands());
+      final client = DBusClient.session();
+      addTearDown(service.dispose);
+      addTearDown(client.close);
+      await service.updateSnapshot(_snapshot());
+      await service.start();
+      final changes = <Map<String, DBusValue>>[];
+      final subscription =
+          DBusSignalStream(
+            client,
+            sender: _busName,
+            interface: _propertiesInterface,
+            name: 'PropertiesChanged',
+            path: DBusObjectPath(_objectPath),
+            signature: DBusSignature('sa{sv}as'),
+          ).listen((signal) {
+            final metadata = signal.values[1].asStringVariantDict()['Metadata'];
+            if (metadata != null) changes.add(metadata.asStringVariantDict());
+          });
+      addTearDown(subscription.cancel);
+      expect(await _getLyrics(client), isNull);
+      final timed = StructuredLyrics(
+        synced: true,
+        offsetMs: -150,
+        lines: [
+          LyricsLine(value: 'untimed'),
+          LyricsLine(startMs: 100, value: '第一行'),
+          LyricsLine(startMs: 5150, value: ''),
+          LyricsLine(startMs: 62157, value: '第二行\r\n续行\x00'),
+        ],
+      );
+      const expected = '[00:00.000]第一行\n[00:05.000]\n[01:02.007]第二行 续行\n';
+      await service.updateLyrics(timed);
+      await service.updateLyrics(timed);
+      await service.updateSnapshot(
+        _snapshot(position: const Duration(seconds: 21)),
+      );
+      expect(await _getLyrics(client), expected);
+      await pumpEventQueue();
+      expect(changes.single['xesam:asText']!.asString(), expected);
+      await service.updateLyrics(LrcParser.parse('plain text'));
+      expect(await _getLyrics(client), isNull);
+      await service.updateLyrics(LrcParser.parse('[00:00.00]  '));
+      expect(await _getLyrics(client), isNull);
+      await service.updateLyrics(timed);
+      await service.updateSnapshot(_snapshot(libraryId: 'other'));
+      expect(await _getLyrics(client), isNull);
+    },
+  );
+
+  test(
+    'shares the panel provider and discards late lyrics after a skip',
+    () async {
+      PlayerState track(String id) => PlayerState(
+        currentSong: Song(id: id, title: id),
+      );
+      Lyrics lyrics(String text) => Lyrics(
+        sourceId: 'test',
+        entries: [LrcParser.parse('plain'), LrcParser.parse('[00:01.23]$text')],
+      );
+      final player = TestPlayerNotifier(track('first'));
+      final repo = _LyricsRepository();
+      final late = Completer<Lyrics?>();
+      final current = Completer<Lyrics?>();
+      for (final id in ['first', 'skipped', 'current']) {
+        when(
+          () => repo.getLyrics(
+            songId: id,
+            title: id,
+            artist: '',
+            album: null,
+            duration: null,
+          ),
+        ).thenAnswer(
+          (_) async => switch (id) {
+            'first' => lyrics('first'),
+            'skipped' => await late.future,
+            _ => await current.future,
+          },
+        );
+      }
+      final container = ProviderContainer(
+        overrides: [
+          playerProvider.overrideWith((_) => player),
+          lyricsRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+      final service = LinuxMprisService(commands: player);
+      final client = DBusClient.session();
+      addTearDown(service.dispose);
+      addTearDown(client.close);
+      final remove = player.addListener(
+        (state) => unawaited(service.updateSnapshot(player.snapshot)),
+      );
+      addTearDown(remove);
+      await service.start();
+      await container.read(currentLyricsProvider.future);
+      final subscription = bindLinuxMprisLyrics(container, service);
+      addTearDown(subscription.close);
+      expect(await _getLyrics(client), '[00:01.230]first\n');
+      player.emit(track('skipped'));
+      await container.pump();
+      expect(await _getLyrics(client), isNull);
+      player.emit(track('current'));
+      await container.pump();
+      current.complete(lyrics('current'));
+      await container.read(currentLyricsProvider.future);
+      expect(await _getLyrics(client), '[00:01.230]current\n');
+      late.complete(lyrics('skipped'));
+      await pumpEventQueue();
+      expect(await _getLyrics(client), '[00:01.230]current\n');
+      verify(
+        () => repo.getLyrics(
+          songId: 'current',
+          title: 'current',
+          artist: '',
+          album: null,
+          duration: null,
+        ),
+      ).called(1);
+      player.emit(PlayerState());
+      expect(await _getLyrics(client), isNull);
+    },
+  );
+
   test(
     'publishes MPRIS state and routes remote transport/seek commands',
     () async {
@@ -580,6 +720,13 @@ void main() {
       }
     },
   );
+}
+
+Future<String?> _getLyrics(DBusClient client) async {
+  final properties = await _getPlayerProperties(client);
+  return properties['Metadata']!
+      .asStringVariantDict()['xesam:asText']
+      ?.asString();
 }
 
 Future<Map<String, DBusValue>> _getPlayerProperties(DBusClient client) async {
