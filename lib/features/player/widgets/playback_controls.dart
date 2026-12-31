@@ -282,13 +282,12 @@ class PlaybackControls extends ConsumerWidget {
 
     final playDimension = compact ? 48.0 : 64.0;
     final playIconSize = compact ? 28.0 : 32.0;
-    final sideButtonDimension = compact ? 40.0 : 48.0;
+    // Compact mode shrinks the glyph, not the 48 dp touch target.
     final buttons = <Widget>[
       PlaybackIconButton(
         icon: AppIcons.previous,
         label: '上一首',
         iconSize: compact ? 24 : 30,
-        dimension: sideButtonDimension,
         onPressed: !state.hasPrevious
             ? null
             : () => unawaited(commands.previous()),
@@ -315,7 +314,6 @@ class PlaybackControls extends ConsumerWidget {
         icon: AppIcons.next,
         label: '下一首',
         iconSize: compact ? 24 : 30,
-        dimension: sideButtonDimension,
         onPressed: !state.hasNext ? null : () => unawaited(commands.next()),
       ),
     ];

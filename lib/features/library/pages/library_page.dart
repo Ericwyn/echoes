@@ -497,11 +497,14 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     final selected = await showEchoBottomSheet<PlaylistSortOption>(
       context: context,
       useRootNavigator: true,
+      isScrollControlled: true,
       builder: (sheetContext) => EchoBottomSheet(
         title: '歌单排序',
+        constrainToAvailableHeight: true,
         subtitle: '当前：${_playlistSortOption.label}',
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           children: <Widget>[
             for (final option in selectablePlaylistSortOptions)
               EchoActionRow(

@@ -274,9 +274,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.bySemanticsLabel('歌单排序：默认顺序'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('字母 Z-A'));
+    final sort = find.text('更新时间从新到旧');
+    await tester.ensureVisible(sort);
     await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel('歌单排序：字母 Z-A'), findsOneWidget);
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('歌单排序：更新时间从新到旧'), findsOneWidget);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -285,7 +288,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.bySemanticsLabel('歌单排序：字母 Z-A'), findsOneWidget);
+    expect(find.bySemanticsLabel('歌单排序：更新时间从新到旧'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
