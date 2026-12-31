@@ -1,6 +1,9 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -20,6 +23,23 @@ static const gchar* application_display_name() {
   }
   return "Echoes";
 }
+
+#ifdef GDK_WINDOWING_WAYLAND
+// GTK recreates the Wayland parent surface on show. Flutter 3.50 can map
+// its child before that surface exists, leaving only the black GTK background.
+// A draw alone cannot reattach the renderer. Request a fresh allocation down
+// to the renderer even when the restored window has exactly the same size.
+static void queue_view_allocation(GtkWidget* widget, gpointer) {
+  if (GTK_IS_CONTAINER(widget)) {
+    gtk_container_forall(GTK_CONTAINER(widget), queue_view_allocation, nullptr);
+  }
+  gtk_widget_queue_allocate(widget);
+}
+
+static void window_mapped_cb(GtkWidget*, FlView* view) {
+  queue_view_allocation(GTK_WIDGET(view), nullptr);
+}
+#endif
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -117,6 +137,15 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+#ifdef GDK_WINDOWING_WAYLAND
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
+    // Connect after window_manager: its registration disconnects the first
+    // window handler with this view as user data (Flutter's delete-event).
+    g_signal_connect_object(window, "map", G_CALLBACK(window_mapped_cb), view,
+                            G_CONNECT_AFTER);
+  }
+#endif
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

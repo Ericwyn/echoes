@@ -15,3 +15,10 @@
 ## 当前结论
 
 当前 2062 包未复现闪屏；根因尚未确定。保留 `ECHO_DISABLE_IMPELLER=1` 仅供再次复现时在同一 bundle 上做对照。若以后重现，记录首次发生时的窗口操作、是否存在旧 Echoes 进程、停止操作后重影是否自行消失，以及默认和关闭 Impeller 两种模式的差异。
+
+## 2026-12-31：Wayland 托盘恢复黑屏（不同于此前 X11 重影）
+
+- 环境：Flutter 3.50.4，GTK 3，独立 GNOME Shell 无头 Wayland 会话，使用测试 HOME、独立 D-Bus 和软件 GL。原包 `2.3.1+2089`，修订包 `2.3.1+2089-1`。两包的 `/opt/echoes` 仅原生 `echoes` 可执行文件不同。
+- 复现：同尺寸隐藏、显示 GTK 顶层窗口，不触发用户缩放。原包在 `gtk_widget_show` 时销毁旧 `wl_subsurface`，随后 GTK 新建父 `wl_surface`，但没有给该父表面创建 Flutter 子表面。输入仍可达。不能仅以 `windowManager.show()` 返回成功判定通过。
+- 修复：在插件注册后关联顶层窗口 `map` 的 after 回调，Wayland 下为 FlView 子树请求重新分配布局。不能在 `window_manager` 注册前关联以 FlView 为数据的回调：其注册代码会按数据断开第一个匹配的处理函数。
+- 回归：用 `WAYLAND_DEBUG=client` 只追踪隔离测试进程；每次恢复核对 `get_xdg_surface` 的新父表面、`get_subsurface` 指向该父表面，以及该子表面的 `attach`、`commit`。原版 0/4，修订 DEB 解包后交替执行 show + present 和仅 present，共 12/12 成功。这是协议级验证，仍需桌面实测托盘激活、二次启动、最大化、分数缩放及多屏切换。
