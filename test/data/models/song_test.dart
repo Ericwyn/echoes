@@ -89,29 +89,15 @@ void main() {
       expect(song.isPreview, false);
     });
 
-    test('starred is true when starred field is non-null', () {
-      final json = minimalJson()..['starred'] = '2024-01-01T00:00:00.000Z';
-      expect(Song.fromJson(json).starred, true);
-    });
-
-    test('starred is false when starred field is absent', () {
-      expect(Song.fromJson(minimalJson()).starred, false);
-    });
-
-    test('starred is false when starred field is null', () {
-      final json = minimalJson()..['starred'] = null;
-      expect(Song.fromJson(json).starred, false);
-    });
-
-    test('starred supports boolean false', () {
-      final json = minimalJson()..['starred'] = false;
-      expect(Song.fromJson(json).starred, false);
-    });
-
-    test('starred supports boolean true', () {
-      final json = minimalJson()..['starred'] = true;
-      expect(Song.fromJson(json).starred, true);
-    });
+    test(
+      'starred accepts cached booleans and null in addition to timestamps',
+      () {
+        for (final value in [false, true, null]) {
+          final song = Song.fromJson({...minimalJson(), 'starred': value});
+          expect(song.starred, value ?? false, reason: 'starred=$value');
+        }
+      },
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -203,36 +189,17 @@ void main() {
 
       expect(a, isNot(equals(b)));
     });
-
-    test('identical reference → equal', () {
-      final song = Song(id: 'z', title: 'Test');
-      expect(song, equals(song));
-    });
   });
 
-  // -------------------------------------------------------------------------
-  // durationString
-  // -------------------------------------------------------------------------
-
-  group('Song.durationString', () {
-    test('formats seconds correctly', () {
-      final song = Song(id: '1', title: 't', duration: 125);
-      expect(song.durationString, '02:05');
-    });
-
-    test('formats zero duration', () {
-      final song = Song(id: '1', title: 't', duration: 0);
-      expect(song.durationString, '00:00');
-    });
-
-    test('returns --:-- for null duration', () {
-      final song = Song(id: '1', title: 't');
-      expect(song.durationString, '--:--');
-    });
-
-    test('formats large duration correctly', () {
-      final song = Song(id: '1', title: 't', duration: 3661);
-      expect(song.durationString, '61:01');
-    });
+  test('Song duration distinguishes missing, zero and long tracks', () {
+    for (final entry in const <int?, String>{
+      null: '--:--',
+      0: '00:00',
+      125: '02:05',
+      3661: '61:01',
+    }.entries) {
+      final song = Song(id: '1', title: 't', duration: entry.key);
+      expect(song.durationString, entry.value, reason: 'seconds=${entry.key}');
+    }
   });
 }

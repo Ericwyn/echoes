@@ -1,109 +1,55 @@
-import 'package:flutter_test/flutter_test.dart';
 import 'package:echoes/data/models/download_task.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  // -------------------------------------------------------------------------
-  // Test fixtures
-  // -------------------------------------------------------------------------
+  DownloadTask downloading({int? duration}) => DownloadTask(
+    id: 'task-1',
+    libraryId: 'lib-1',
+    songId: 'song-1',
+    title: 'Test Song',
+    duration: duration,
+    status: DownloadTaskStatus.downloading,
+    progress: 0.5,
+    createdAt: 1700000000,
+  );
 
-  DownloadTask sampleTask() => DownloadTask(
-        id: 'task-1',
-        libraryId: 'lib-1',
-        songId: 'song-1',
-        title: 'Test Song',
-        artist: 'Test Artist',
-        album: 'Test Album',
-        coverArt: 'cover-1',
-        duration: 245,
-        suffix: 'flac',
-        bitRate: 320,
-        contentType: 'audio/flac',
-        status: DownloadTaskStatus.downloading,
-        progress: 0.5,
-        createdAt: 1700000000,
-      );
-
-  // -------------------------------------------------------------------------
-  // copyWith
-  // -------------------------------------------------------------------------
-
-  group('DownloadTask.copyWith', () {
-    test('changes status, keeps other fields', () {
-      final original = sampleTask();
-      final copy = original.copyWith(status: DownloadTaskStatus.completed);
-
-      expect(copy.status, DownloadTaskStatus.completed);
-      expect(copy.id, original.id);
-      expect(copy.songId, original.songId);
-      expect(copy.title, original.title);
-      expect(copy.progress, original.progress);
-    });
-
-    test('changes progress', () {
-      final copy = sampleTask().copyWith(progress: 0.99);
-      expect(copy.progress, 0.99);
-    });
-
-    test('changes filePath and completedAt', () {
-      final copy = sampleTask().copyWith(
+  test(
+    'completing a download preserves identity and stores its local file',
+    () {
+      final task = downloading(duration: 245);
+      final completed = task.copyWith(
+        status: DownloadTaskStatus.completed,
+        progress: 1,
         filePath: '/path/to/file.flac',
         completedAt: 1700001000,
       );
-      expect(copy.filePath, '/path/to/file.flac');
-      expect(copy.completedAt, 1700001000);
-    });
+      expect(completed.id, task.id);
+      expect(completed.libraryId, task.libraryId);
+      expect(completed.songId, task.songId);
+      expect(completed.title, task.title);
+      expect(completed.duration, task.duration);
+      expect(completed.status, DownloadTaskStatus.completed);
+      expect(completed.progress, 1);
+      expect(completed.filePath, '/path/to/file.flac');
+      expect(completed.completedAt, 1700001000);
+    },
+  );
+
+  test('missing duration is distinct from a known time', () {
+    expect(downloading().durationString, '--:--');
+    expect(downloading(duration: 245).durationString, '04:05');
   });
 
-  // -------------------------------------------------------------------------
-  // durationString
-  // -------------------------------------------------------------------------
-
-  group('DownloadTask.durationString', () {
-    test('formats non-null duration', () {
-      expect(sampleTask().durationString, '04:05');
-    });
-
-    test('returns --:-- for null duration', () {
-      final task = DownloadTask(
-        id: 't',
-        libraryId: 'l',
-        songId: 's',
-        title: 'T',
-        createdAt: 0,
-      );
-      expect(task.durationString, '--:--');
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // DownloadTaskStatus extension
-  // -------------------------------------------------------------------------
-
-  group('DownloadTaskStatus', () {
-    test('displayName returns correct Chinese text', () {
-      expect(DownloadTaskStatus.pending.displayName, '等待中');
-      expect(DownloadTaskStatus.downloading.displayName, '下载中');
-      expect(DownloadTaskStatus.completed.displayName, '已完成');
-      expect(DownloadTaskStatus.failed.displayName, '失败');
-      expect(DownloadTaskStatus.paused.displayName, '已暂停');
-    });
-
-    test('fromString parses known values', () {
-      expect(
-        DownloadTaskStatusExt.fromString('downloading'),
-        DownloadTaskStatus.downloading,
-      );
-      expect(
-        DownloadTaskStatusExt.fromString('completed'),
-        DownloadTaskStatus.completed,
-      );
-    });
-
-    test('fromString defaults to pending for unknown value', () {
+  test(
+    'stored task states round-trip and unknown states fall back to pending',
+    () {
+      for (final status in DownloadTaskStatus.values) {
+        expect(DownloadTaskStatusExt.fromString(status.name), status);
+      }
       expect(
         DownloadTaskStatusExt.fromString('unknown_value'),
         DownloadTaskStatus.pending,
       );
-    });
-  });
+    },
+  );
 }

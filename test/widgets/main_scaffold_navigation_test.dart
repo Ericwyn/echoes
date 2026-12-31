@@ -21,6 +21,7 @@ import 'package:echoes/widgets/echo_app_shell/echo_desktop_window_chrome.dart';
 import 'package:echoes/widgets/main_scaffold.dart';
 import 'package:echoes/widgets/echo_app_shell/echo_network_status_bar.dart';
 import 'package:echoes/widgets/song_list_item.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart';
@@ -782,6 +783,8 @@ void main() {
         await tester.tap(find.widgetWithText(TextButton, '播放队列'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Workspace second'));
+        // A single click selects only after the double-click window closes.
+        await tester.pump(kDoubleTapTimeout);
         await tester.pumpAndSettle();
 
         Finder secondRow() => find.ancestor(

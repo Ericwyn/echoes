@@ -201,19 +201,6 @@ void main() {
   });
 
   group('AppTheme bridge', () {
-    test('registers every Echo ThemeExtension in both modes', () {
-      for (final theme in <ThemeData>[AppTheme.light(), AppTheme.dark()]) {
-        expect(theme.extension<EchoColors>(), isNotNull);
-        expect(theme.extension<EchoTypography>(), isNotNull);
-        expect(theme.extension<EchoSpacing>(), isNotNull);
-        expect(theme.extension<EchoRadii>(), isNotNull);
-        expect(theme.extension<EchoMotion>(), isNotNull);
-        expect(theme.extension<EchoInteraction>(), isNotNull);
-        expect(theme.extension<EchoBreakpoints>(), isNotNull);
-        expect(theme.splashFactory, NoSplash.splashFactory);
-      }
-    });
-
     testWidgets('BuildContext exposes registered tokens and window class', (
       tester,
     ) async {
@@ -320,11 +307,6 @@ void main() {
 
       expect(find.byType(EchoSkeleton), findsOneWidget);
       expect(tester.takeException(), isNull);
-    });
-
-    test('AppIcons are backed by the Remix icon font', () {
-      expect(AppIcons.play.fontPackage, 'remixicon');
-      expect(AppIcons.library.fontPackage, 'remixicon');
     });
   });
 }

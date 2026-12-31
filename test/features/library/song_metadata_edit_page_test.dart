@@ -404,9 +404,15 @@ void main() {
     await tester.pumpAndSettle();
 
     final scrollView = tester.widget<SingleChildScrollView>(
-      find.byKey(const ValueKey<String>('song-metadata-editor-scroll')),
+      find.ancestor(
+        of: find.byType(Form),
+        matching: find.byType(SingleChildScrollView),
+      ),
     );
-    expect((scrollView.padding! as EdgeInsets).bottom, 168);
+    expect(
+      (scrollView.padding! as EdgeInsets).bottom,
+      120 + EchoSpacing.standard.xxl,
+    );
     expect(tester.takeException(), isNull);
   });
 

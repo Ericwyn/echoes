@@ -6,6 +6,7 @@ import 'package:echoes/providers/lyrics_cover_provider.dart';
 import 'package:echoes/providers/palette_provider.dart';
 import 'package:echoes/providers/player_provider.dart';
 import 'package:echoes/widgets/song_list_item.dart';
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -289,6 +290,8 @@ void main() {
       matching: find.byType(EchoSongRow),
     );
     await tester.tap(find.text('Queue second'));
+    // A single click selects only after the double-click window closes.
+    await tester.pump(kDoubleTapTimeout);
     await tester.pumpAndSettle();
     expect(tester.widget<EchoSongRow>(secondRow).selected, isTrue);
 
@@ -346,18 +349,24 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text(songs.first.title), findsOneWidget);
+    final firstRow = find
+        .descendant(
+          of: find.byType(ReorderableListView),
+          matching: find.text(songs.first.title),
+        )
+        .hitTestable();
+    expect(firstRow, findsOneWidget);
     await tester.fling(
       find.byType(ReorderableListView),
       const Offset(0, -1800),
       3000,
     );
     await tester.pumpAndSettle();
-    expect(find.text(songs.first.title), findsNothing);
+    expect(firstRow, findsNothing);
 
     await tester.tap(find.text('定位当前'));
     await tester.pumpAndSettle();
-    expect(find.text(songs.first.title), findsOneWidget);
+    expect(firstRow, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

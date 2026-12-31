@@ -388,7 +388,7 @@ void main() {
     );
     expect(find.bySemanticsLabel(RegExp('正在播放.*第二首.*歌手乙')), findsOneWidget);
     final resultsList = find.byKey(
-      const ValueKey<String>('search_results_list'),
+      const PageStorageKey<String>('echo-search-results-scroll'),
     );
     final resultsScrollable = find.descendant(
       of: resultsList,
@@ -413,10 +413,7 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.descendant(
-        of: find.byType(EchoArtistRow),
-        matching: find.byType(ClipOval),
-      ),
+      find.bySemanticsLabel('歌手 ${artist.name}，${artist.albumCount} 张专辑'),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -454,7 +451,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final resultsList = find.byKey(
-      const ValueKey<String>('search_results_list'),
+      const PageStorageKey<String>('echo-search-results-scroll'),
     );
     await tester.fling(resultsList, const Offset(0, -5000), 10000);
     await tester.pumpAndSettle();

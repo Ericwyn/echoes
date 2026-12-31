@@ -353,7 +353,6 @@ class _StaticExploreRemoteSearchNotifier extends ExploreRemoteSearchNotifier {
       query: keyword,
       source: source,
       searchType: type,
-      isLoading: true,
     );
   }
 
