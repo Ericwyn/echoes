@@ -16,6 +16,7 @@ import 'package:echoes/data/models/audio_quality.dart';
 import 'package:echoes/data/models/music_library.dart';
 import 'package:echoes/data/models/server_address.dart';
 import 'package:echoes/data/repositories/music_repository.dart';
+import 'package:echoes/data/repositories/audio_cache_repository.dart';
 import 'package:echoes/data/sources/subsonic_api_client.dart';
 import 'package:echoes/data/sources/local_storage.dart';
 import 'package:echoes/providers/audio_cache_provider.dart';
@@ -59,6 +60,17 @@ class RecordingWakeGuard extends PlaybackWakeGuard {
 }
 
 class MockConnectivity extends Mock implements ConnectivityMonitor {}
+
+AudioCacheEntry cachedFile(String path) => AudioCacheEntry(
+  id: path,
+  libraryId: 'library',
+  songId: path,
+  quality: AudioQualityLevel.original,
+  filePath: path,
+  fileSize: 1,
+  cachedAt: 0,
+  isComplete: true,
+);
 
 class MockCache extends Mock implements AudioCacheService {}
 
@@ -252,12 +264,13 @@ void main() {
       () => downloads.getDownloadedPath(any(), any()),
     ).thenAnswer((_) async => null);
     when(
-      () => cache.getCachedPath(
+      () => cache.lookupCacheEntry(
         songId: any(named: 'songId'),
         libraryId: any(named: 'libraryId'),
         quality: any(named: 'quality'),
       ),
     ).thenAnswer((_) async => null);
+    when(() => cache.recordCachePlayback(any())).thenAnswer((_) async {});
     container = ProviderContainer(
       overrides: [
         gdMusicApiClientProvider.overrideWithValue(preview),
@@ -338,7 +351,7 @@ void main() {
       PlaybackSource.stream,
     );
     verifyNever(
-      () => cache.getCachedPath(
+      () => cache.lookupCacheEntry(
         songId: any(named: 'songId'),
         libraryId: any(named: 'libraryId'),
         quality: any(named: 'quality'),
@@ -401,13 +414,14 @@ void main() {
       File('${directory.path}/${track.id}.mp3').writeAsStringSync('mock audio');
     }
     when(
-      () => cache.getCachedPath(
+      () => cache.lookupCacheEntry(
         songId: any(named: 'songId'),
         libraryId: any(named: 'libraryId'),
         quality: any(named: 'quality'),
       ),
     ).thenAnswer(
-      (call) async => '${directory.path}/${call.namedArguments[#songId]}.mp3',
+      (call) async =>
+          cachedFile('${directory.path}/${call.namedArguments[#songId]}.mp3'),
     );
     await notifier.initialized;
     await notifier.playQueue(localSongs);
@@ -727,12 +741,12 @@ void main() {
       final bad = File('${folder.path}/broken.mp3')
         ..writeAsStringSync('invalid');
       when(
-        () => cache.getCachedPath(
+        () => cache.lookupCacheEntry(
           songId: any(named: 'songId'),
           libraryId: any(named: 'libraryId'),
           quality: any(named: 'quality'),
         ),
-      ).thenAnswer((_) async => bad.path);
+      ).thenAnswer((_) async => cachedFile(bad.path));
       when(
         () => engine.setAudioSource(any()),
       ).thenThrow(audio.PlayerException(0, 'decode error'));
@@ -860,6 +874,31 @@ void main() {
     expect(container.read(playerProvider).currentSong?.id, 'next');
     expect(container.read(playerProvider).currentSong?.previewCoverUrl, isNull);
   });
+
+  playbackTest(
+    'Android lookahead responds to storage events without counting probes as plays',
+    (tester) async {
+      await createNativeCacheFixture(tester);
+      final playlist = source as audio.ConcatenatingAudioSource;
+      expect(playlist.children.length, 3);
+      final ids = verify(
+        () => cache.recordCachePlayback(captureAny()),
+      ).captured;
+      expect(ids.single, endsWith('local-0.mp3'));
+      when(
+        () => cache.lookupCacheEntry(
+          songId: 'local-1',
+          libraryId: any(named: 'libraryId'),
+          quality: any(named: 'quality'),
+        ),
+      ).thenAnswer((_) async => null);
+      container.read(localAudioChangesProvider).add(null);
+      await tester.pump();
+      expect(playlist.children.length, 1);
+      expect(loads, 1);
+      verifyNever(() => cache.recordCachePlayback(any()));
+    },
+  );
 
   playbackTest('Android caches advance natively without another source load', (
     tester,

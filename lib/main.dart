@@ -18,6 +18,7 @@ import 'core/services/desktop_lifecycle_service.dart';
 import 'core/services/desktop_window_state_service.dart';
 import 'data/models/download_task.dart';
 import 'providers/download_provider.dart';
+import 'providers/library_provider.dart';
 import 'providers/player_provider.dart';
 import 'widgets/main_scaffold.dart' show scaffoldKey;
 
@@ -194,7 +195,11 @@ class _DesktopLifecycleHostState extends ConsumerState<_DesktopLifecycleHost> {
 
   Future<bool> _confirmDesktopQuit() async {
     try {
-      final tasks = await ref.read(downloadRepositoryProvider).getAllTasks();
+      final libraryId = ref.read(activeLibraryProvider)?.id;
+      if (libraryId == null) return true;
+      final tasks = await ref
+          .read(downloadRepositoryProvider)
+          .getTasksByLibrary(libraryId);
       final activeTasks = tasks
           .where(
             (task) =>
@@ -250,6 +255,11 @@ class _DesktopLifecycleHostState extends ConsumerState<_DesktopLifecycleHost> {
 
   @override
   Widget build(BuildContext context) {
+    if (!kIsWeb &&
+        ref.watch(activeLibraryProvider.select((library) => library != null))) {
+      // Recover interrupted transfers even before opening Downloads.
+      ref.watch(downloadServiceProvider);
+    }
     if (!kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.linux ||
             defaultTargetPlatform == TargetPlatform.windows)) {

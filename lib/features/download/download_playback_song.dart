@@ -1,13 +1,15 @@
+import '../../core/services/download_service.dart';
 import '../../data/models/download_task.dart';
 import '../../data/models/song.dart';
 
-/// The completed download may have a better artwork reference than getSong.
-/// Preserve that reference when handing the song to the shared player.
-Song songWithDownloadArtwork(Song song, DownloadTask task) {
-  assert(song.id == task.songId);
-  final coverArt = task.coverArt?.trim();
-  if (coverArt == null || coverArt.isEmpty || coverArt == song.coverArt) {
-    return song;
-  }
-  return song.copyWith(coverArt: coverArt);
-}
+/// The local index is sufficient to start playback without a server round trip.
+List<Song> downloadPlaybackQueue(
+  Iterable<DownloadTask> tasks,
+  String libraryId,
+) => [
+  for (final task in tasks)
+    if (task.libraryId == libraryId &&
+        task.status == DownloadTaskStatus.completed &&
+        (task.filePath?.isNotEmpty ?? false))
+      DownloadService.taskToSong(task),
+];

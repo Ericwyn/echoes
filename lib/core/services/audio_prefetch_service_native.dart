@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'audio_file_validation.dart';
 
 /// Downloads into a separate file so prefetch and the playing cache never write
 /// to the same partial file. Only a complete response is published to callers.
@@ -66,23 +67,9 @@ class AudioPrefetchService {
               throw TimeoutException('prefetch deadline');
             },
           );
-      final type = response.headers.value(Headers.contentTypeHeader) ?? '';
-      if (token.isCancelled ||
-          response.statusCode != 200 ||
-          type.startsWith('text/') ||
-          type.contains('json') ||
-          type.contains('xml')) {
-        return null;
-      }
-      final size = await partial.length();
-      final expected = int.tryParse(
-        response.headers.value(Headers.contentLengthHeader) ?? '',
-      );
-      if (size == 0 ||
-          size > maxBytes ||
-          (expected != null && expected != size)) {
-        return null;
-      }
+      if (token.isCancelled || response.statusCode != 200) return null;
+      final size = await validateAudioFile(partial, headers: response.headers);
+      if (size > maxBytes) return null;
       if (token.isCancelled) return null;
       await partial.rename(complete.path);
       return complete.path;

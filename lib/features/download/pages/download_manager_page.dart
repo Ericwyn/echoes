@@ -6,9 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/design/echo_design.dart';
 import '../../../core/utils/toast_notifier.dart';
 import '../../../data/models/download_task.dart';
-import '../../../data/models/song.dart';
 import '../../../providers/download_provider.dart';
-import '../../../providers/music_provider.dart';
 import '../../../providers/player_provider.dart';
 import '../../../widgets/cover_art_image.dart';
 import '../download_playback_song.dart';
@@ -21,12 +19,7 @@ class DownloadManagerPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tasksAsync = ref.watch(downloadTasksProvider);
-    final completedCount =
-        tasksAsync.valueOrNull
-            ?.where((task) => task.status == DownloadTaskStatus.completed)
-            .length ??
-        0;
-
+    final completedCount = ref.watch(downloadedCountProvider).valueOrNull ?? 0;
     return EchoScaffold(
       topBar: EchoTopBar.back(
         context: context,
@@ -59,6 +52,7 @@ class DownloadManagerPage extends ConsumerWidget {
             )
           : null,
       body: tasksAsync.when(
+        skipLoadingOnReload: false,
         data: (tasks) => _DownloadTaskList(tasks: tasks),
         error: (error, stackTrace) => EchoErrorState(
           title: '下载任务加载失败',
@@ -76,10 +70,13 @@ class DownloadManagerPage extends ConsumerWidget {
     await showEchoBottomSheet<void>(
       context: context,
       useRootNavigator: true,
+      isScrollControlled: true,
       builder: (sheetContext) => EchoBottomSheet(
         title: '下载批量操作',
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        constrainToAvailableHeight: true,
+        child: ListView(
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           children: <Widget>[
             EchoActionRow(
               icon: AppIcons.pause,
@@ -99,7 +96,7 @@ class DownloadManagerPage extends ConsumerWidget {
             ),
             EchoActionRow(
               icon: AppIcons.clearAll,
-              title: '清除已完成记录',
+              title: '清除已完成记录（保留文件）',
               onPressed: () {
                 Navigator.of(sheetContext).pop();
                 service.clearCompleted();
@@ -137,25 +134,16 @@ class DownloadManagerPage extends ConsumerWidget {
 
   Future<void> _playAllDownloaded(BuildContext context, WidgetRef ref) async {
     final service = ref.read(downloadServiceProvider);
-    final repository = ref.read(musicRepositoryProvider);
-    if (repository == null) return;
-
     final tasks = await service.getDownloadedTasks();
-    if (tasks.isEmpty) {
+    if (!context.mounted ||
+        !identical(service, ref.read(downloadServiceProvider))) {
+      return;
+    }
+    final songs = downloadPlaybackQueue(tasks, service.libraryId);
+    if (songs.isEmpty) {
       ToastNotifier.show('没有已下载的歌曲');
       return;
     }
-
-    final songs = <Song>[];
-    for (final task in tasks) {
-      final song = await repository.getSong(task.songId);
-      if (song != null) songs.add(songWithDownloadArtwork(song, task));
-    }
-    if (songs.isEmpty) {
-      ToastNotifier.show('无法读取已下载歌曲的信息');
-      return;
-    }
-
     unawaited(ref.read(playbackCommandsProvider).playQueue(songs));
     ToastNotifier.show('播放 ${songs.length} 首已下载歌曲');
   }
@@ -209,45 +197,58 @@ class _DownloadTaskList extends ConsumerWidget {
 
     return Column(
       children: <Widget>[
-        FutureBuilder<String>(
-          future: ref.read(downloadServiceProvider).getDownloadDir(),
-          builder: (context, snapshot) =>
-              _DownloadDirectory(path: snapshot.data),
+        _DownloadDirectory(
+          path: ref.watch(downloadDirectoryProvider).valueOrNull,
         ),
         Expanded(
           child: Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 840),
-              child: ListView.builder(
+              child: CustomScrollView(
                 key: const PageStorageKey<String>(
                   'echo-download-manager-scroll',
                 ),
-                padding: EdgeInsets.fromLTRB(
-                  context.echoSpacing.md,
-                  context.echoSpacing.sm,
-                  context.echoSpacing.md,
-                  context.echoSpacing.xxl + context.echoShellBottomObstruction,
-                ),
-                itemCount: groups.length,
-                itemBuilder: (context, index) {
-                  final group = groups[index];
-                  return Padding(
-                    padding: EdgeInsets.only(bottom: context.echoSpacing.lg),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        EchoSectionHeader(
+                slivers: [
+                  for (final group in groups) ...[
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          context.echoSpacing.md,
+                          context.echoSpacing.md,
+                          context.echoSpacing.md,
+                          context.echoSpacing.xs,
+                        ),
+                        child: EchoSectionHeader(
                           title: group.title,
                           description: '${group.tasks.length} 项',
                         ),
-                        SizedBox(height: context.echoSpacing.xs),
-                        for (final task in group.tasks)
-                          _DownloadTaskRow(task: task),
-                      ],
+                      ),
                     ),
-                  );
-                },
+                    SliverPadding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: context.echoSpacing.md,
+                      ),
+                      sliver: SliverList.builder(
+                        itemCount: group.tasks.length,
+                        itemBuilder: (context, index) {
+                          final task = group.tasks[index];
+                          return _DownloadTaskRow(
+                            key: ValueKey(task.id),
+                            task: task,
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height:
+                          context.echoSpacing.xxl +
+                          context.echoShellBottomObstruction,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -258,7 +259,7 @@ class _DownloadTaskList extends ConsumerWidget {
 }
 
 class _DownloadTaskRow extends ConsumerStatefulWidget {
-  const _DownloadTaskRow({required this.task});
+  const _DownloadTaskRow({super.key, required this.task});
 
   final DownloadTask task;
 
@@ -295,9 +296,13 @@ class _DownloadTaskRowState extends ConsumerState<_DownloadTaskRow> {
   @override
   Widget build(BuildContext context) {
     final task = widget.task;
-    final streamedProgress = ref.watch(
-      downloadProgressProvider.select((state) => state.valueOrNull?[task.id]),
-    );
+    final streamedProgress = task.status == DownloadTaskStatus.downloading
+        ? ref.watch(
+            downloadProgressProvider.select(
+              (state) => state.valueOrNull?[task.id],
+            ),
+          )
+        : null;
     final progress = (streamedProgress ?? task.progress)
         .clamp(0.0, 1.0)
         .toDouble();
@@ -465,7 +470,7 @@ class _DownloadScanSheetState extends State<_DownloadScanSheet> {
     setState(() => _cleaning = true);
     try {
       final cleaned = await widget.onCleanOrphans();
-      ToastNotifier.show('已清理 $cleaned 个孤立文件');
+      ToastNotifier.show('已清理 $cleaned 个无主临时文件');
       if (mounted) Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _cleaning = false);
@@ -476,7 +481,7 @@ class _DownloadScanSheetState extends State<_DownloadScanSheet> {
   Widget build(BuildContext context) {
     return EchoBottomSheet(
       title: '扫描本地文件',
-      subtitle: '核对下载记录与实际文件。',
+      subtitle: '核对当前音乐库，仅清理超过 24 小时的无主临时文件。',
       child: FutureBuilder<_DownloadScanResult>(
         future: _scan,
         builder: (context, snapshot) {
@@ -511,7 +516,7 @@ class _DownloadScanSheetState extends State<_DownloadScanSheet> {
                 color: context.echoColors.error,
               ),
               _ScanResultRow(
-                label: '孤立文件',
+                label: '无主临时文件',
                 count: result.orphan,
                 icon: AppIcons.warning,
                 color: context.echoColors.warning,
@@ -519,7 +524,7 @@ class _DownloadScanSheetState extends State<_DownloadScanSheet> {
               SizedBox(height: context.echoSpacing.lg),
               if (result.orphan > 0)
                 EchoButton.destructive(
-                  label: _cleaning ? '正在清理' : '清理孤立文件',
+                  label: _cleaning ? '正在清理' : '清理无主临时文件',
                   leadingIcon: AppIcons.delete,
                   expand: true,
                   onPressed: _cleaning ? null : _cleanOrphans,
@@ -689,19 +694,19 @@ Future<void> _playTask(
   WidgetRef ref,
   DownloadTask task,
 ) async {
-  final repository = ref.read(musicRepositoryProvider);
-  if (repository == null) return;
-
-  final song = await repository.getSong(task.songId);
-  if (song == null) {
-    ToastNotifier.show('无法获取歌曲信息');
+  final service = ref.read(downloadServiceProvider);
+  final songs = downloadPlaybackQueue([task], service.libraryId);
+  if (songs.isEmpty) return;
+  final path = await service.getDownloadedPath(task.songId, task.libraryId);
+  if (!context.mounted ||
+      !identical(service, ref.read(downloadServiceProvider))) {
     return;
   }
-  unawaited(
-    ref.read(playbackCommandsProvider).playQueue(<Song>[
-      songWithDownloadArtwork(song, task),
-    ]),
-  );
+  if (path == null) {
+    ToastNotifier.show('下载文件不存在或已损坏，请重新下载');
+    return;
+  }
+  unawaited(ref.read(playbackCommandsProvider).playQueue(songs));
   ToastNotifier.show('正在播放：${task.title}');
 }
 

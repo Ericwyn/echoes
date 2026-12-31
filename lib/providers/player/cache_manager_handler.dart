@@ -108,21 +108,36 @@ class CacheManagerHandler {
       if (generation != _generation || downloaded) return;
 
       // 已缓存则不需要预缓存
-      final cached = await cacheService.getCachedPath(
+      final cached = await cacheService.lookupCacheEntry(
         songId: nextSong.id,
         libraryId: libraryId,
         quality: effectiveQuality,
       );
       if (generation != _generation || cached != null) return;
-      final streamUrl = _apiClient.getStreamUrl(
+      final format = needsTranscoding(nextSong.suffix);
+      // Never label forced MP3 conversions as original files.
+      final storedQuality =
+          format != null && effectiveQuality == AudioQualityLevel.original
+          ? AudioQualityLevel.high
+          : effectiveQuality;
+      final api = _apiClient;
+      final library = api.library;
+      if (library == null ||
+          library.id != libraryId ||
+          !library.addresses.any(
+            (address) => address.url == api.dio.options.baseUrl,
+          )) {
+        return;
+      }
+      final streamUrl = api.getStreamUrl(
         nextSong.id,
-        format: needsTranscoding(nextSong.suffix),
-        maxBitRate: maxBitRate,
+        format: format,
+        maxBitRate: maxBitRate ?? storedQuality.maxBitRate,
       );
       final cacheFilePath = await cacheService.getCacheFilePath(
         songId: nextSong.id,
         libraryId: libraryId,
-        quality: effectiveQuality,
+        quality: storedQuality,
       );
       if (generation != _generation ||
           !_ref.read(audioCacheEnabledProvider) ||
@@ -131,7 +146,7 @@ class CacheManagerHandler {
       }
       Logger.infoWithTag(
         'PRECACHE',
-        'start song=${nextSong.id} quality=${effectiveQuality.name}',
+        'start song=${nextSong.id} quality=${storedQuality.name}',
       );
       final completedPath = await _prefetch.download(streamUrl, cacheFilePath);
       if (generation != _generation) return;
@@ -146,7 +161,7 @@ class CacheManagerHandler {
         completedPath,
         nextSong.id,
         libraryId,
-        effectiveQuality,
+        storedQuality,
         activeSongIds: {if (state.currentSong != null) state.currentSong!.id},
       );
       Logger.infoWithTag('PRECACHE', 'complete song=${nextSong.id}');

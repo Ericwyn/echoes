@@ -10,11 +10,15 @@ class AndroidNativeQueueTrack {
     required this.entryId,
     required this.quality,
     required this.source,
+    this.cacheId,
+    this.path,
   });
 
   final String entryId;
   final AudioQualityLevel quality;
   final PlaybackSource source;
+  final String? cacheId;
+  final String? path;
 }
 
 /// A small native window follows the notifier's visible order. Native shuffle

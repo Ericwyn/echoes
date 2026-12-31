@@ -315,9 +315,9 @@ class _DownloadDirectorySection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final downloadedAsync = ref.watch(downloadedSongsProvider);
+    final downloadedAsync = ref.watch(downloadedCountProvider);
     final value = downloadedAsync.when(
-      data: (songs) => '${songs.length} 首',
+      data: (count) => '$count 首',
       loading: () => '正在读取…',
       error: (error, stackTrace) => '获取失败',
     );
@@ -332,7 +332,7 @@ class _DownloadDirectorySection extends ConsumerWidget {
           value: value,
           semanticLabel: downloadedAsync.hasError ? '已下载歌曲，获取失败，点击重试' : null,
           onPressed: downloadedAsync.hasError
-              ? () => ref.invalidate(downloadedSongsProvider)
+              ? () => ref.invalidate(downloadedCountProvider)
               : null,
           trailing: downloadedAsync.isLoading
               ? const SizedBox(width: 96, child: EchoSkeleton.line())

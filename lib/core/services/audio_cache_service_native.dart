@@ -12,6 +12,7 @@ import '../../data/repositories/audio_cache_repository.dart';
 import '../../data/sources/database/app_database.dart';
 import '../utils/download_path_utils.dart';
 import '../utils/logger.dart';
+import 'audio_file_validation.dart';
 
 class AudioCacheService {
   static const _tag = 'CACHE_SVC';
@@ -20,12 +21,14 @@ class AudioCacheService {
   final AppDatabase _db;
   final int maxCacheSizeBytes;
   final int protectionThreshold;
+  final void Function()? onFilesChanged;
 
   AudioCacheService({
     required AudioCacheRepository repository,
     required AppDatabase db,
     this.maxCacheSizeBytes = 2 * 1024 * 1024 * 1024,
     this.protectionThreshold = 5,
+    this.onFilesChanged,
   }) : _repository = repository,
        _db = db;
 
@@ -34,7 +37,8 @@ class AudioCacheService {
     return Directory(p.join(cacheDir.path, 'echo_audio_cache'));
   }
 
-  Future<String?> getCachedPath({
+  Future<AudioCacheEntry?> lookupCacheEntry({
+    bool exact = false,
     required String songId,
     required String libraryId,
     required AudioQualityLevel quality,
@@ -45,10 +49,12 @@ class AudioCacheService {
       quality: quality,
     );
 
-    entry ??= await _repository.getAnyCacheEntry(
-      songId: songId,
-      libraryId: libraryId,
-    );
+    if (!exact) {
+      entry ??= await _repository.getAnyCacheEntry(
+        songId: songId,
+        libraryId: libraryId,
+      );
+    }
 
     if (entry == null || !entry.isComplete) return null;
     if (!await _isManagedAudioFilePath(entry.filePath)) {
@@ -61,13 +67,28 @@ class AudioCacheService {
     }
 
     final file = File(entry.filePath);
-    if (!await file.exists()) {
+    if ((await file.stat()).size != entry.fileSize || entry.fileSize <= 0) {
       await _repository.deleteEntry(entry.id);
       return null;
     }
 
-    await _repository.updatePlayStats(entry.id);
-    return entry.filePath;
+    return entry;
+  }
+
+  Future<void> recordCachePlayback(String id) =>
+      _repository.updatePlayStats(id);
+
+  // Serialize index changes and eviction. Count file deltas between periodic
+  // disk reconciliations; never charge permanent downloads against this limit.
+  int? _bytes;
+  DateTime? _lastScan;
+  Future<void> _tail = Future.value();
+  Future<void> _serialize(Future<void> Function() operation) {
+    final result = _tail.then((_) => operation());
+    _tail = result.catchError((Object e) {
+      _bytes = null;
+    });
+    return result;
   }
 
   Future<void> registerCache({
@@ -85,14 +106,29 @@ class AudioCacheService {
       quality: quality,
       filePath: filePath,
       fileSize: fileSize,
-      playCount: 1,
-      lastPlayedAt: DateTime.now().millisecondsSinceEpoch,
       cachedAt: DateTime.now().millisecondsSinceEpoch,
       isComplete: true,
     );
 
-    await _repository.registerCache(entry);
-    await evictIfNeeded(activeSongIds: {songId, ...activeSongIds});
+    await _serialize(() async {
+      final previous = await _repository.getCacheEntry(
+        songId: songId,
+        libraryId: libraryId,
+        quality: quality,
+      );
+      // LockCachingAudioSource publishes independently of the prefetcher.
+      // Check its output too before making it available to native handoff.
+      await validateAudioFile(File(filePath), expectedSize: fileSize);
+      await _repository.registerCache(entry);
+      if (_bytes != null) {
+        _bytes =
+            _bytes! +
+            fileSize -
+            (previous?.filePath == filePath ? previous!.fileSize : 0);
+      }
+      onFilesChanged?.call();
+      await _evict({songId, ...activeSongIds});
+    });
   }
 
   Future<String> getCacheFilePath({
@@ -116,10 +152,22 @@ class AudioCacheService {
     return cachePath;
   }
 
-  Future<void> evictIfNeeded({Set<String>? activeSongIds}) async {
+  Future<void> evictIfNeeded({Set<String>? activeSongIds}) =>
+      _serialize(() => _evict(activeSongIds));
+
+  Future<void> _evict(Set<String>? activeSongIds) async {
     // Disabling caching keeps existing files until the user clears them.
     if (maxCacheSizeBytes <= 0) return;
+    if (_bytes != null &&
+        _bytes! <= maxCacheSizeBytes &&
+        _lastScan != null &&
+        DateTime.now().difference(_lastScan!) < const Duration(minutes: 30)) {
+      return;
+    }
+    // Recheck actual usage before deleting anything, including temporary files.
     var totalSize = await getAudioCacheSize();
+    _lastScan = DateTime.now();
+    _bytes = totalSize;
     if (totalSize <= maxCacheSizeBytes) return;
 
     Logger.infoWithTag(
@@ -133,6 +181,7 @@ class AudioCacheService {
     final downloadDirPaths = await _getDownloadDirPaths();
 
     totalSize = await _cleanOrphanFiles(totalSize);
+    _bytes = totalSize;
     if (totalSize <= targetSize) {
       Logger.infoWithTag(_tag, 'orphan cleanup sufficient');
       return;
@@ -166,6 +215,8 @@ class AudioCacheService {
       );
     }
 
+    _bytes = totalSize;
+    onFilesChanged?.call();
     Logger.infoWithTag(
       _tag,
       'eviction complete: diskSize=$totalSize target=$targetSize',
@@ -189,15 +240,12 @@ class AudioCacheService {
       )) {
         if (entity is! File) continue;
         if (registeredPaths.contains(entity.path)) continue;
-        if (entity.path.endsWith('.part')) {
-          Logger.debugWithTag(
-            _tag,
-            'skip orphan (active .part): ${entity.path}',
-          );
-          continue;
-        }
-
         try {
+          // A just-renamed file may be waiting for its DB publication.
+          if (DateTime.now().difference(await entity.lastModified()) <
+              const Duration(days: 1)) {
+            continue;
+          }
           final size = await entity.length();
           await entity.delete();
           cleanedBytes += size;
@@ -271,6 +319,7 @@ class AudioCacheService {
         }
       } catch (e) {
         Logger.warn('Failed to delete cache file: ${entry.filePath}', e);
+        continue;
       }
 
       await _repository.deleteEntry(entry.id);
@@ -315,42 +364,53 @@ class AudioCacheService {
     return _getDirectorySize(dir);
   }
 
-  Future<void> clearAllAudioCache() async {
-    try {
-      final dir = await getAudioCacheDir();
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
-        Logger.infoWithTag(_tag, 'audio cache directory deleted');
+  Future<void> clearAllAudioCache() => _clearAudioFiles(null);
+
+  Future<void> clearAudioCacheByLibrary(String libraryId) =>
+      _clearAudioFiles(libraryId);
+
+  Future<void> _clearAudioFiles(String? libraryId) => _serialize(() async {
+    final root = await getAudioCacheDir();
+    final dir = libraryId == null
+        ? root
+        : Directory(
+            p.join(
+              root.path,
+              sanitizeDownloadPathSegment(libraryId, fallback: 'library'),
+            ),
+          );
+    // Do not recursively delete the directory out from under a running writer.
+    if (await FileSystemEntity.type(dir.path, followLinks: false) ==
+        FileSystemEntityType.directory) {
+      await for (final entity in dir.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is! File) continue;
+        try {
+          if (entity.path.endsWith('.part') &&
+              DateTime.now().difference(await entity.lastModified()) <
+                  const Duration(days: 1)) {
+            continue;
+          }
+          if (entity.path.endsWith('.mime') &&
+              await File('${p.withoutExtension(entity.path)}.part').exists()) {
+            continue;
+          }
+          await entity.delete();
+        } on FileSystemException catch (e) {
+          Logger.warnWithTag(_tag, 'cache file could not be cleared', e);
+        }
       }
-    } catch (e) {
-      Logger.warnWithTag(_tag, 'failed to delete audio cache directory', e);
     }
-
-    await _repository.clearAll();
-    Logger.infoWithTag(_tag, 'audio cache DB cleared');
-  }
-
-  Future<void> clearAudioCacheByLibrary(String libraryId) async {
-    try {
-      final dir = await getAudioCacheDir();
-      final safeLibraryId = sanitizeDownloadPathSegment(
-        libraryId,
-        fallback: 'library',
-      );
-      final libDir = Directory(p.join(dir.path, safeLibraryId));
-      if (await libDir.exists()) {
-        await libDir.delete(recursive: true);
-        Logger.infoWithTag(
-          _tag,
-          'audio cache directory deleted for library=$libraryId',
-        );
-      }
-    } catch (e) {
-      Logger.warnWithTag(_tag, 'failed to delete library cache dir', e);
+    if (libraryId == null) {
+      await _repository.clearAll();
+    } else {
+      await _repository.clearByLibrary(libraryId);
     }
-
-    await _repository.clearByLibrary(libraryId);
-  }
+    _bytes = null;
+    onFilesChanged?.call();
+  });
 
   /// Resolves the directory where [DefaultCacheManager] stores cached images.
   ///

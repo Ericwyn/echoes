@@ -7,22 +7,27 @@ class AudioCacheService {
   final AppDatabase _db;
   final int maxCacheSizeBytes;
   final int protectionThreshold;
+  final void Function()? onFilesChanged;
 
   AudioCacheService({
     required AudioCacheRepository repository,
     required AppDatabase db,
     this.maxCacheSizeBytes = 2 * 1024 * 1024 * 1024,
     this.protectionThreshold = 5,
+    this.onFilesChanged,
   }) : _repository = repository,
        _db = db;
 
-  Future<String?> getCachedPath({
+  Future<AudioCacheEntry?> lookupCacheEntry({
+    bool exact = false,
     required String songId,
     required String libraryId,
     required AudioQualityLevel quality,
   }) async {
     return null;
   }
+
+  Future<void> recordCachePlayback(String id) async {}
 
   Future<void> registerCache({
     required String songId,

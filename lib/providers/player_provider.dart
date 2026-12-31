@@ -160,6 +160,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   // up. Sequence events in that window point one or more tracks too far ahead.
   bool _androidNativeQueueTrimming = false;
   DateTime? _androidNativeQueueLastCheck;
+  String? _pendingCachePlaybackId;
+  StreamSubscription<void>? _localAudioSubscription;
+  ProviderSubscription<AudioQualityLevel>? _qualitySubscription;
   LoopMode _nativeLoopMode = LoopMode.off;
   Future<void> _playbackModeMutationTail = Future<void>.value();
   DateTime? _lastPollAt;
@@ -296,6 +299,21 @@ class PlayerNotifier extends StateNotifier<PlayerState>
        super(PlayerState()) {
     _favoriteHandler = FavoriteScrobbleHandler(_ref);
     _cacheHandler = CacheManagerHandler(_ref);
+    _localAudioSubscription = _ref
+        .read(localAudioChangesProvider)
+        .stream
+        .listen((_) {
+          if (!mounted || _androidNativeQueue == null) return;
+          _androidNativeQueueDirty = true;
+          unawaited(_refreshAndroidNativeQueue());
+        });
+    _qualitySubscription = _ref.listen(effectiveQualityProvider, (
+      previous,
+      next,
+    ) {
+      if (!mounted || previous == next || state.currentSong == null) return;
+      _onQueueOrderChanged();
+    });
     _cacheEnabledSubscription = _ref.listen<bool>(audioCacheEnabledProvider, (
       previous,
       enabled,
@@ -336,6 +354,17 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   set state(PlayerState value) {
     final previous = super.state;
     super.state = value;
+    if (_pendingCachePlaybackId != null &&
+        value.playbackSource == PlaybackSource.cached &&
+        _playbackRequested &&
+        _audioPlayer?.playing == true &&
+        _audioPlayer?.processingState == ProcessingState.ready &&
+        _loadedSourceEntryId == value.currentEntryId &&
+        _replacingSourceGeneration == null) {
+      final id = _pendingCachePlaybackId!;
+      _pendingCachePlaybackId = null;
+      unawaited(_countCachePlay(id));
+    }
     if (previous.playbackQueue.length != value.playbackQueue.length &&
         previous.currentSong?.id == value.currentSong?.id &&
         _replacingSourceGeneration == null) {
@@ -346,6 +375,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           !identical(previous.playbackQueue, value.playbackQueue) ||
           previous.isPlaying != value.isPlaying,
     );
+  }
+
+  Future<void> _countCachePlay(String id) async {
+    try {
+      await _ref.read(audioCacheServiceProvider).recordCachePlayback(id);
+    } catch (e) {
+      Logger.warnWithTag('PLAYBACK', 'cache play accounting failed', e);
+    }
   }
 
   /// 初始化播放器
@@ -1227,17 +1264,26 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       for (final local in [PlaybackSource.downloaded, PlaybackSource.cached]) {
         final cached = local == PlaybackSource.cached;
         if (cached && !_ref.read(audioCacheEnabledProvider)) continue;
-        final quality = cached ? effectiveQuality : AudioQualityLevel.original;
+        var quality = AudioQualityLevel.original;
+        String? cacheId;
         late final String? path;
         try {
-          final lookup = cached
-              ? cacheService.getCachedPath(
+          if (cached) {
+            final hit = await cacheService
+                .lookupCacheEntry(
                   songId: song.id,
                   libraryId: libraryId,
-                  quality: quality,
+                  quality: effectiveQuality,
                 )
-              : downloadService.getDownloadedPath(song.id, libraryId);
-          path = await lookup.timeout(_transportTimeout);
+                .timeout(_transportTimeout);
+            path = hit?.filePath;
+            cacheId = hit?.id;
+            quality = hit?.quality ?? effectiveQuality;
+          } else {
+            path = await downloadService
+                .getDownloadedPath(song.id, libraryId)
+                .timeout(_transportTimeout);
+          }
           if (!isCurrentSession()) return;
           if (path == null || !fileExistsSync(path)) continue;
           final sourceReady = await _replaceLoadedSource(
@@ -1267,6 +1313,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         if (!isCurrentSession()) return;
         await _applyPendingSeekIfNeeded();
         if (!isCurrentSession()) return;
+        _pendingCachePlaybackId = cacheId;
         state = state.copyWith(
           currentQuality: quality,
           playbackSource: local,
@@ -2145,6 +2192,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       if (current == null || current.id != songId) return;
       // 仅在缺失时补充
       final needsUpdate =
+          (current.albumId == null && fullSong.albumId != null) ||
+          (current.artistId == null && fullSong.artistId != null) ||
+          (current.coverArt == null && fullSong.coverArt != null) ||
           current.suffix == null ||
           current.bitRate == null ||
           current.bitDepth == null ||
@@ -2152,6 +2202,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           current.channelCount == null;
       if (!needsUpdate) return;
       final enriched = current.copyWith(
+        albumId: current.albumId ?? fullSong.albumId,
+        artistId: current.artistId ?? fullSong.artistId,
+        coverArt: current.coverArt ?? fullSong.coverArt,
         suffix: current.suffix ?? fullSong.suffix,
         bitRate: current.bitRate ?? fullSong.bitRate,
         bitDepth: current.bitDepth ?? fullSong.bitDepth,
@@ -2160,15 +2213,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       );
       if (mounted && state.currentSong?.id == songId) {
         state = state.copyWith(currentSong: enriched);
-        // 同步更新队列中的歌曲对象
-        final idx = state.currentIndex;
-        if (idx >= 0 &&
-            idx < state.queue.length &&
-            state.queue[idx].id == songId) {
-          final updatedQueue = List<Song>.from(state.queue);
-          updatedQueue[idx] = enriched;
-          state = state.copyWith(queue: updatedQueue);
-        }
         if (_currentStreamSongId == songId &&
             _sourcePositionOffset == Duration.zero) {
           final useServerTimeOffsetSeek = shouldUseServerTimeOffsetSeek(
@@ -4413,6 +4457,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   }
 
   void _invalidateLoadedSource({required String reason}) {
+    _pendingCachePlaybackId = null;
     _androidNativeQueue = null;
     _androidCurrentTrack = null;
     _androidNativeQueueLastCheck = null;
@@ -4597,6 +4642,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _precacheStartedSession = null;
     _precacheTargetEntryId = null;
     _androidNativeQueueLastCheck = null;
+    _pendingCachePlaybackId = track.cacheId;
     final duration = player.duration ?? Duration(seconds: song.duration ?? 0);
     state = state.copyWith(
       playbackQueue: state.playbackQueue.selectEntry(track.entryId),
@@ -4630,6 +4676,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     for (final completed in completedBefore) {
       final completedSong =
           state.playbackQueue.entries[completed.entryId]!.song;
+      if (completed.cacheId != null) {
+        unawaited(_countCachePlay(completed.cacheId!));
+      }
       if (!completedSong.isPreview) {
         unawaited(_scrobble(completedSong.id, submission: true));
       }
@@ -4662,7 +4711,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     if (!_androidNativeQueueDirty &&
         _androidNativeQueueLastCheck != null &&
         _clock().difference(_androidNativeQueueLastCheck!) <
-            const Duration(seconds: 5)) {
+            const Duration(seconds: 60)) {
       return;
     }
     _androidNativeQueueUpdating = true;
@@ -4696,16 +4745,19 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         var path = await downloads.getDownloadedPath(entry.song.id, libraryId);
         var source = PlaybackSource.downloaded;
         var nextQuality = AudioQualityLevel.original;
+        String? cacheId;
         if (path == null || !fileExistsSync(path)) {
-          path = _ref.read(audioCacheEnabledProvider)
-              ? await cache.getCachedPath(
+          final hit = _ref.read(audioCacheEnabledProvider)
+              ? await cache.lookupCacheEntry(
                   songId: entry.song.id,
                   libraryId: libraryId,
                   quality: quality,
                 )
               : null;
+          path = hit?.filePath;
+          cacheId = hit?.id;
           source = PlaybackSource.cached;
-          nextQuality = quality;
+          nextQuality = hit?.quality ?? quality;
         }
         if (!ownsQueue()) return;
         // Do not skip an unavailable next track or put a Dart HTTP proxy into
@@ -4717,6 +4769,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             tag: AndroidNativeQueueTrack(
               entryId: entry.entryId,
               quality: nextQuality,
+              cacheId: cacheId,
+              path: path,
               source: source,
             ),
           ),
@@ -4742,6 +4796,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         if (existing is! AndroidNativeQueueTrack ||
             existing.entryId != desired.entryId ||
             existing.quality != desired.quality ||
+            existing.path != desired.path ||
+            existing.cacheId != desired.cacheId ||
             existing.source != desired.source) {
           break;
         }
@@ -5072,7 +5128,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           return;
         }
       }
-      _preCacheNextSong();
+      if (_playbackRequested) _preCacheNextSong(poll: true);
       final now = _clock();
       final previousPoll = _lastPollAt;
       final wasBackground = _lastPollWasBackground;
@@ -5284,8 +5340,17 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
   /// Only prefetch once the current song has a useful buffer. Downloads use a
   /// separate cancellable file, so a next/seek cannot race the playing cache.
-  void _preCacheNextSong() {
-    unawaited(_refreshAndroidNativeQueue());
+  void _preCacheNextSong({bool poll = false}) {
+    // New files, mode changes and cursor changes refresh immediately. The
+    // minute watchdog also catches external deletions or a missed callback.
+    if (_androidNativeQueue != null &&
+        (!poll ||
+            _androidNativeQueueDirty ||
+            _androidNativeQueueLastCheck == null ||
+            _clock().difference(_androidNativeQueueLastCheck!) >=
+                const Duration(minutes: 1))) {
+      unawaited(_refreshAndroidNativeQueue());
+    }
     final nextEntryId = _peekNextEntryId();
     if (!_ref.read(audioCacheEnabledProvider) ||
         !_playbackRequested ||
@@ -5360,6 +5425,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _networkTypeSubscription?.cancel();
     _routeSubscription?.close();
     _cacheEnabledSubscription?.close();
+    _localAudioSubscription?.cancel();
+    _qualitySubscription?.close();
     _recoveryTimer?.cancel();
     unawaited(_cacheHandler.cancelPrecache());
     for (final subscription in _playerSubscriptions) {

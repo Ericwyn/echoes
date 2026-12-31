@@ -1,8 +1,16 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/services/audio_cache_service.dart';
 import '../data/repositories/audio_cache_repository.dart';
 import '../data/sources/database/database_provider.dart';
 import '../data/sources/local_storage.dart';
+
+/// Publication/deletion events are shared by downloads and stream caches.
+final localAudioChangesProvider = Provider<StreamController<void>>((ref) {
+  final events = StreamController<void>.broadcast();
+  ref.onDispose(events.close);
+  return events;
+});
 
 /// 缓存仓库 Provider
 final audioCacheRepositoryProvider = Provider<AudioCacheRepository>((ref) {
@@ -15,7 +23,11 @@ final audioCacheServiceProvider = Provider<AudioCacheService>((ref) {
   final repository = ref.watch(audioCacheRepositoryProvider);
   final db = ref.watch(appDatabaseProvider);
   final maxSize = ref.watch(maxCacheSizeProvider);
+  final events = ref.watch(localAudioChangesProvider);
   final service = AudioCacheService(
+    onFilesChanged: () {
+      if (!events.isClosed) events.add(null);
+    },
     repository: repository,
     db: db,
     maxCacheSizeBytes: maxSize,

@@ -76,40 +76,39 @@ class AudioCacheRepository {
 
   /// 注册新的缓存条目
   Future<void> registerCache(AudioCacheEntry entry) async {
-    await _db
-        .into(_db.audioCacheEntries)
-        .insertOnConflictUpdate(
-          AudioCacheEntriesCompanion.insert(
-            id: entry.id,
-            libraryId: entry.libraryId,
-            songId: entry.songId,
-            quality: entry.quality.name,
-            filePath: entry.filePath,
-            fileSize: entry.fileSize,
-            playCount: Value(entry.playCount),
-            lastPlayedAt: Value(entry.lastPlayedAt),
-            cachedAt: entry.cachedAt,
-            isComplete: Value(entry.isComplete),
-          ),
-        );
+    await _db.customInsert(
+      '''
+      INSERT INTO audio_cache_entries
+        (id, library_id, song_id, quality, file_path, file_size, play_count, last_played_at, cached_at, is_complete)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(library_id, song_id, quality) DO UPDATE SET
+        file_path=excluded.file_path, file_size=excluded.file_size,
+        cached_at=excluded.cached_at, is_complete=excluded.is_complete
+    ''',
+      variables: [
+        Variable(entry.id),
+        Variable(entry.libraryId),
+        Variable(entry.songId),
+        Variable(entry.quality.name),
+        Variable(entry.filePath),
+        Variable(entry.fileSize),
+        Variable(entry.playCount),
+        Variable<int>(entry.lastPlayedAt),
+        Variable(entry.cachedAt),
+        Variable(entry.isComplete),
+      ],
+      updates: {_db.audioCacheEntries},
+    );
   }
 
-  /// 更新播放计数和最后播放时间
   Future<void> updatePlayStats(String entryId) async {
-    // 先获取当前 playCount
-    final row = await (_db.select(
-      _db.audioCacheEntries,
-    )..where((t) => t.id.equals(entryId))).getSingleOrNull();
-
-    if (row == null) return;
-
-    await (_db.update(
-      _db.audioCacheEntries,
-    )..where((t) => t.id.equals(entryId))).write(
-      AudioCacheEntriesCompanion(
-        playCount: Value(row.playCount + 1),
-        lastPlayedAt: Value(DateTime.now().millisecondsSinceEpoch),
-      ),
+    await _db.customUpdate(
+      'UPDATE audio_cache_entries SET play_count=play_count+1, last_played_at=? WHERE id=?',
+      variables: [
+        Variable(DateTime.now().millisecondsSinceEpoch),
+        Variable(entryId),
+      ],
+      updates: {_db.audioCacheEntries},
     );
   }
 
@@ -156,8 +155,12 @@ class AudioCacheRepository {
 
   /// 获取缓存总大小
   Future<int> getTotalCacheSize() async {
-    final rows = await _db.select(_db.audioCacheEntries).get();
-    return rows.fold<int>(0, (sum, row) => sum + row.fileSize);
+    final table = _db.audioCacheEntries;
+    final sum = table.fileSize.sum();
+    return (await (_db.selectOnly(
+          table,
+        )..addColumns([sum])).getSingle()).read(sum) ??
+        0;
   }
 
   /// 删除缓存条目

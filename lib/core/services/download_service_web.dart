@@ -17,7 +17,11 @@ class DownloadService {
   final StreamController<Map<String, double>> _progressController =
       StreamController<Map<String, double>>.broadcast();
 
+  final String libraryId;
   DownloadService({
+    required this.libraryId,
+    Future<void>? previousShutdown,
+    void Function()? onFilesChanged,
     required Dio dio,
     required SubsonicApiClient apiClient,
     required DownloadRepository repository,
@@ -60,11 +64,11 @@ class DownloadService {
   }
 
   Future<void> clearCompleted() async {
-    await _repository.clearCompleted();
+    await _repository.clearCompleted(libraryId);
   }
 
   Future<void> pauseAll() async {
-    final tasks = await _repository.getAllTasks();
+    final tasks = await _repository.getTasksByLibrary(libraryId);
     for (final task in tasks) {
       if (task.status == DownloadTaskStatus.downloading) {
         await pause(task.id);
@@ -73,7 +77,7 @@ class DownloadService {
   }
 
   Future<void> resumeAll() async {
-    final tasks = await _repository.getAllTasks();
+    final tasks = await _repository.getTasksByLibrary(libraryId);
     for (final task in tasks) {
       if (task.status == DownloadTaskStatus.paused) {
         await resume(task.id);
@@ -99,7 +103,7 @@ class DownloadService {
 
   Future<({int totalFiles, int totalSizeBytes, int missingFiles})>
   getDownloadStats() async {
-    final tasks = await _repository.getAllTasks();
+    final tasks = await _repository.getTasksByLibrary(libraryId);
     final completed = tasks
         .where((task) => task.status == DownloadTaskStatus.completed)
         .length;
@@ -126,7 +130,7 @@ class DownloadService {
     );
   }
 
-  void dispose() {
+  Future<void> dispose() async {
     _progressController.close();
   }
 }

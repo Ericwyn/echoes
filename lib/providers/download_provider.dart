@@ -2,19 +2,26 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/services/download_service.dart';
 import '../data/models/download_task.dart';
-import '../data/models/song.dart';
 import '../data/repositories/download_repository.dart';
 import '../data/sources/database/database_provider.dart';
 import 'api_provider.dart';
 import 'audio_cache_provider.dart';
 import 'lyrics_cover_provider.dart';
-import 'music_provider.dart';
+import 'library_provider.dart';
 
 /// 下载仓库 Provider
 final downloadRepositoryProvider = Provider<DownloadRepository>((ref) {
   final db = ref.watch(appDatabaseProvider);
   return DownloadRepository(db);
 });
+
+// A provider invalidation (e.g. changing servers) cancels workers synchronously,
+// but the old generation must finish closing its files before jobs are reclaimed.
+class _Handoff {
+  Future<void>? shutdown;
+}
+
+final _handoffProvider = Provider((_) => _Handoff());
 
 /// 下载服务 Provider
 final downloadServiceProvider = Provider<DownloadService>((ref) {
@@ -31,7 +38,14 @@ final downloadServiceProvider = Provider<DownloadService>((ref) {
     ),
   );
 
+  final handoff = ref.watch(_handoffProvider);
+  final events = ref.watch(localAudioChangesProvider);
   final service = DownloadService(
+    libraryId: apiClient.library?.id ?? '',
+    previousShutdown: handoff.shutdown,
+    onFilesChanged: () {
+      if (!events.isClosed) events.add(null);
+    },
     dio: downloadDio,
     apiClient: apiClient,
     repository: repository,
@@ -39,14 +53,19 @@ final downloadServiceProvider = Provider<DownloadService>((ref) {
     cacheService: cacheService,
   );
 
-  ref.onDispose(() => service.dispose());
+  ref.onDispose(() {
+    handoff.shutdown = service.dispose();
+  });
   return service;
 });
 
 /// 下载任务列表 Provider（响应式监听）
 final downloadTasksProvider = StreamProvider<List<DownloadTask>>((ref) {
   final repository = ref.watch(downloadRepositoryProvider);
-  return repository.watchAllTasks();
+  final id = ref.watch(activeLibraryProvider.select((l) => l?.id));
+  return id == null
+      ? Stream.value(const <DownloadTask>[])
+      : repository.watchTasks(id);
 });
 
 /// 下载进度 Provider
@@ -55,20 +74,13 @@ final downloadProgressProvider = StreamProvider<Map<String, double>>((ref) {
   return service.progressStream;
 });
 
-/// 已下载歌曲列表 Provider（从 API 获取完整 Song 元数据）
-final downloadedSongsProvider = FutureProvider<List<Song>>((ref) async {
-  final service = ref.watch(downloadServiceProvider);
-  final musicRepo = ref.watch(musicRepositoryProvider);
-  final tasks = await service.getDownloadedTasks();
-
-  if (musicRepo == null || tasks.isEmpty) return [];
-
-  final songs = <Song>[];
-  for (final task in tasks) {
-    final song = await musicRepo.getSong(task.songId);
-    if (song != null) {
-      songs.add(song);
-    }
-  }
-  return songs;
+final downloadedCountProvider = StreamProvider<int>((ref) {
+  final id = ref.watch(activeLibraryProvider.select((l) => l?.id));
+  return id == null
+      ? Stream.value(0)
+      : ref.watch(downloadRepositoryProvider).watchCompletedCount(id);
 });
+
+final downloadDirectoryProvider = FutureProvider<String>(
+  (ref) => ref.watch(downloadServiceProvider).getDownloadDir(),
+);
