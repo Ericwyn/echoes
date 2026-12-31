@@ -61,6 +61,9 @@ import 'player/transcoded_stream_seek.dart';
 
 const _playerLogTag = 'PLAYER';
 const _playDbgTag = 'PLAYDBG';
+const _transportTimeout = Duration(seconds: 5);
+const _seekTimeout = Duration(seconds: 15);
+const _routeTimeout = Duration(seconds: 10);
 
 class _SeekSourceRestored implements Exception {}
 
@@ -190,6 +193,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   bool _seekByReloadStream = false;
   Duration _sourcePositionOffset = Duration.zero;
   ProcessingState? _lastProcessingStateForDebug;
+  // Poll only for a confirmed completion of a source seen in ready state.
+  // A previous load's completed state must not skip the new selection.
+  int? _readyGeneration;
   bool _isHandlingCompletion = false;
   String? _completionHandlingSongId;
   String? _completionHandlingEntryId;
@@ -221,7 +227,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   bool _retryingCurrentPlayback = false;
   String? _pendingRetrySongId;
   bool _pendingRetryIsPreview = false;
-  bool _pendingRetryAutoPlay = true;
   Timer? _recoveryTimer;
   int _recoveryAttempts = 0;
   Duration? _retryPosition;
@@ -311,6 +316,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         unawaited(
           playSong(
             song,
+            queue: state.queue,
+            index: state.currentIndex,
             autoPlay: _playbackRequested,
             resumePosition: _audioPlayer == null
                 ? state.position
@@ -433,7 +440,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         if (_replacingSourceGeneration == null &&
             _internalSeekPauseDepth == 0 &&
             _loadedSourceSongId != null &&
-            player.processingState == ProcessingState.ready) {
+            (player.processingState == ProcessingState.ready ||
+                player.processingState == ProcessingState.buffering)) {
           if (!isPlaying && _playbackRequested) {
             _playbackRequested = false;
             _clearCurrentPlaybackRetry(reason: 'pause');
@@ -456,7 +464,12 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     // 监听播放进度
     _playerSubscriptions.add(
       player.positionStream.listen((position) {
-        if (!mounted) return;
+        if (!mounted ||
+            _loadedSourceEntryId == null ||
+            _loadedSourceEntryId != state.currentEntryId ||
+            _retryCurrentPlaybackOnReconnect) {
+          return;
+        }
 
         // A queued seek is the user's latest intent. While the next source is
         // still loading, just_audio may continue to report the previous source
@@ -504,7 +517,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     // 监听缓冲进度（仅在在线流式播放且非 LockCachingAudioSource 模式下使用）
     _playerSubscriptions.add(
       player.bufferedPositionStream.listen((buffered) {
-        if (mounted && _downloadProgressSubscription == null) {
+        if (mounted &&
+            _downloadProgressSubscription == null &&
+            _loadedSourceEntryId != null &&
+            _loadedSourceEntryId == state.currentEntryId) {
           if (_shouldPreserveSeekPosition()) return;
           // 本地文件（下载/缓存）的 bufferedPositionStream 仅反映解码缓冲窗口，
           // 不代表文件可用进度，应跳过以保持 100%。
@@ -574,26 +590,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     // 监听播放完成
     _playerSubscriptions.add(
       player.playerStateStream.listen((playerState) {
+        if (!mounted) return;
         if (playerState.processingState == ProcessingState.completed &&
-            _androidNativeQueue != null) {
-          if (player.processingState != ProcessingState.completed) return;
-          // The final state may arrive before the sequence subscription.
-          // Complete the actual native cursor after a suspended Dart loop.
-          final sequence = _androidNativeQueue!.sequence;
-          final index = player.currentIndex;
-          if (index != null && index >= 0 && index < sequence.length) {
-            _onAndroidNativeSequence(
-              SequenceState(
-                sequence,
-                index,
-                List.generate(sequence.length, (i) => i),
-                false,
-                _nativeLoopMode,
-              ),
-            );
-          }
+            !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            player.processingState != ProcessingState.completed) {
+          return;
         }
-        if (mounted && state.processingState != playerState.processingState) {
+        if (state.processingState != playerState.processingState) {
           state = state.copyWith(processingState: playerState.processingState);
         }
         if (_lastProcessingStateForDebug != playerState.processingState) {
@@ -636,35 +640,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           _completionHandlingEntryId = null;
         }
 
-        if (mounted &&
-            playerState.processingState == ProcessingState.completed &&
-            _replacingSourceGeneration == null &&
-            _loadedSourceSongId == state.currentSong?.id &&
-            _loadedSourceEntryId == state.currentEntryId &&
-            _loadedSourceSongId != null &&
-            !_retryCurrentPlaybackOnReconnect &&
-            _playbackRequested &&
-            !_shouldPreserveSeekPosition()) {
-          final completedSongId = state.currentSong?.id;
-          final completedEntryId = state.currentEntryId;
-          final shouldHandle =
-              completedSongId != null &&
-              completedEntryId != null &&
-              (!_isHandlingCompletion ||
-                  _completionHandlingSongId != completedSongId ||
-                  _completionHandlingEntryId != completedEntryId);
-          if (shouldHandle) {
-            _isHandlingCompletion = true;
-            _completionHandlingSongId = completedSongId;
-            _completionHandlingEntryId = completedEntryId;
-            _seekDbg(
-              'completed detected song=$completedSongId '
-              'loop=${state.loopMode.name} shuffle=${state.shuffleEnabled} '
-              'index=${state.currentIndex}/${state.queue.length - 1} '
-              'hasNext=${state.hasNext}',
-            );
-            unawaited(_onSongCompleted(completedSongId, completedEntryId));
-          }
+        if (playerState.processingState == ProcessingState.completed) {
+          _handleConfirmedCompletion(player);
         }
       }),
     );
@@ -896,9 +873,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   }
 
   void _handlePlaybackFailure(String reason, Object error) {
+    if (!mounted) return;
     final song = state.currentSong;
-    if (!mounted ||
-        song == null ||
+    if (song == null ||
+        _loadedSourceEntryId != state.currentEntryId ||
         _loadedSourceSongId != song.id ||
         !_playbackRequested ||
         _retryCurrentPlaybackOnReconnect ||
@@ -915,7 +893,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _scheduleCurrentPlaybackRetry(
       song: song,
       isPreview: song.isPreview,
-      autoPlay: true,
       position: _shouldPreserveSeekPosition()
           ? state.position
           : _logicalPlayerPosition(_audioPlayer?.position ?? Duration.zero),
@@ -925,7 +902,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   void _scheduleCurrentPlaybackRetry({
     required Song song,
     required bool isPreview,
-    required bool autoPlay,
     Duration? position,
   }) {
     if (!mounted || state.currentSong?.id != song.id || !_playbackRequested) {
@@ -951,7 +927,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _retryCurrentPlaybackOnReconnect = true;
     _pendingRetrySongId = song.id;
     _pendingRetryIsPreview = isPreview;
-    _pendingRetryAutoPlay = autoPlay;
     final delay = Duration(seconds: 2 << _recoveryAttempts);
     Logger.infoWithTag(
       'PLAYBACK_RECOVERY',
@@ -980,7 +955,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
   void _clearCurrentPlaybackRetry({
     String? reason,
-    bool preserveRetrying = false,
+    bool preserveAttempts = false,
   }) {
     // A resume seek or immediate play error may have scheduled recovery after
     // prepare succeeded. Do not overwrite that failure with a stale ready path.
@@ -1004,15 +979,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _retryCurrentPlaybackOnReconnect = false;
     _pendingRetrySongId = null;
     _pendingRetryIsPreview = false;
-    _pendingRetryAutoPlay = true;
-    if (!preserveRetrying) {
-      _retryingCurrentPlayback = false;
-    }
+    _retryingCurrentPlayback = false;
     if (reason == 'stop' ||
         reason == 'pause' ||
-        (!preserveRetrying &&
-            (reason == 'play_song_started' ||
-                reason == 'play_preview_started'))) {
+        (!preserveAttempts && reason == 'play_song_started')) {
       _recoveryAttempts = 0;
       _retryPosition = null;
     }
@@ -1045,67 +1015,46 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _recoveryAttempts += 1;
     final session = _playDebugSession;
     final transport = _transportRequestGeneration;
-    final resumePosition = _retryPosition ?? state.position;
+    final entryId = state.currentEntryId;
     Logger.infoWithTag(
       'PLAYBACK_RECOVERY',
       'attempt=$_recoveryAttempts song=${song.id} '
-          'network=${networkType.name} positionMs=${resumePosition.inMilliseconds}',
+          'network=${previousType.name}->${networkType.name} '
+          'positionMs=${(_retryPosition ?? state.position).inMilliseconds}',
     );
-    final retryAutoPlay = _pendingRetryAutoPlay;
-    final retryPreview = _pendingRetryIsPreview || song.isPreview;
-    _playDbg(
-      'retry current playback on connectivity change '
-      '$previousType->$networkType song=${song.id} preview=$retryPreview',
-    );
-
-    try {
-      final available =
-          retryPreview || await _refreshRoutesAndCheckAvailability();
-      if (!mounted ||
-          _playDebugSession != session ||
-          _transportRequestGeneration != transport ||
-          !_playbackRequested) {
-        return;
-      }
-      if (!available) {
-        _retryCurrentPlaybackOnReconnect = false;
-        _scheduleCurrentPlaybackRetry(
-          song: song,
-          isPreview: retryPreview,
-          autoPlay: retryAutoPlay,
-          position: resumePosition,
-        );
-        return;
-      }
-      final retryQueue = state.queue.isEmpty ? [song] : state.queue;
-      var retryIndex = state.currentIndex;
-      final currentIndexMatchesSong =
-          retryIndex >= 0 &&
-          retryIndex < retryQueue.length &&
-          retryQueue[retryIndex].id == song.id;
-      if (!currentIndexMatchesSong) {
-        final matchedIndex = retryQueue.indexWhere(
-          (item) => item.id == song.id,
-        );
-        retryIndex = matchedIndex >= 0 ? matchedIndex : 0;
-      }
-
-      await playSong(
-        song,
-        queue: retryQueue,
-        index: retryIndex,
-        autoPlay: retryAutoPlay,
-        resumePosition: resumePosition,
-      );
-    } catch (e) {
-      Logger.warnWithTag(
-        _playerLogTag,
-        'reconnect retry failed for current playback',
-        e,
-      );
-    } finally {
-      _retryingCurrentPlayback = false;
+    // A local decoder restart must not depend on NAS availability. Limit the
+    // in-flight guard to the probe: a new source may fail inside play() itself.
+    final preview = _pendingRetryIsPreview || song.isPreview;
+    final local = _androidCurrentTrack?.entryId == entryId && entryId != null;
+    final available =
+        preview || local || await _refreshRoutesAndCheckAvailability();
+    if (!mounted ||
+        session != _playDebugSession ||
+        transport != _transportRequestGeneration ||
+        entryId != state.currentEntryId ||
+        !_playbackRequested ||
+        !_retryCurrentPlaybackOnReconnect) {
+      return;
     }
+    final resumePosition = _retryPosition ?? state.position;
+    _retryingCurrentPlayback = false;
+    _retryCurrentPlaybackOnReconnect = false;
+    if (!available) {
+      _scheduleCurrentPlaybackRetry(
+        song: song,
+        isPreview: preview,
+        position: resumePosition,
+      );
+      return;
+    }
+    await _playSong(
+      song,
+      queue: state.queue,
+      index: state.currentIndex,
+      autoPlay: true,
+      resumePosition: resumePosition,
+      recovering: true,
+    );
   }
 
   /// 播放单曲
@@ -1115,9 +1064,34 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     int? index,
     bool autoPlay = true,
     Duration resumePosition = Duration.zero,
+  }) => _playSong(
+    song,
+    queue: queue,
+    index: index,
+    autoPlay: autoPlay,
+    resumePosition: resumePosition,
+    recovering: false,
+  );
+
+  Future<void> _playSong(
+    Song song, {
+    required List<Song>? queue,
+    required int? index,
+    required bool autoPlay,
+    required Duration resumePosition,
+    required bool recovering,
   }) async {
-    unawaited(_cacheHandler.cancelPrecache());
+    if (_audioPlayer == null) {
+      final request = ++_transportRequestGeneration;
+      await initialized;
+      if (request != _transportRequestGeneration) return;
+    }
     if (!mounted) return;
+    _clearCurrentPlaybackRetry(
+      reason: 'play_song_started',
+      preserveAttempts: recovering,
+    );
+    unawaited(_cacheHandler.cancelPrecache());
     if (!_isRestoringPlaybackSession || _currentPlaybackLibraryId == null) {
       _currentPlaybackLibraryId = _readActiveLibraryId();
     }
@@ -1149,7 +1123,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     final targetEntryId = nextQueue.currentEntryId;
     if (targetEntryId == null) return;
     _activePlaybackEntryId = targetEntryId;
-    state = state.copyWith(playbackQueue: nextQueue);
+    state = state.copyWith(playbackQueue: nextQueue, position: resumePosition);
     final playQueue = nextQueue.songs;
     final playIndex = nextQueue.currentIndex;
 
@@ -1170,10 +1144,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _transportRequestGeneration += 1;
     bool isCurrentSession() =>
         _isPlaybackContextCurrent(session: debugSession, songId: song.id);
-    _clearCurrentPlaybackRetry(
-      reason: 'play_song_started',
-      preserveRetrying: _retryingCurrentPlayback,
-    );
     try {
       _seekDbg(
         'playSong start song=${song.id} title="${song.title}" '
@@ -1191,7 +1161,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       if (_playDebugSession != debugSession) return;
       if (!autoPlay) {
         _cancelFade();
-        await _audioPlayer?.pause();
+        await _pauseForTransition();
         if (_playDebugSession != debugSession) return;
       }
 
@@ -1229,6 +1199,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             .updateEntrySong(targetEntryId, song)
             .selectEntry(targetEntryId),
         position: resumePosition,
+        bufferedPosition: Duration.zero,
+        playbackSource: null,
         duration: initialDuration, // 使用歌曲元数据的时长
         currentBitRateKbps: 0,
       );
@@ -1249,120 +1221,74 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
       // ---- 三级优先音源 ----
 
-      // 1. 检查是否已下载
-      final downloadedPath = await downloadService.getDownloadedPath(
-        song.id,
-        libraryId,
-      );
-      if (downloadedPath != null && fileExistsSync(downloadedPath)) {
-        Logger.info('Playing from download: ${song.title}');
-        _playDbg(
-          'sid=$debugSession source=download setFilePath path=$downloadedPath',
-        );
-        final sourceReady = await _replaceLoadedSource(
-          songId: song.id,
-          label: 'download',
-          ownsSource: () =>
-              _isPlaybackContextCurrent(session: debugSession, songId: song.id),
-          setSource: (player) async {
-            await _setLocalAudioSource(
-              player,
-              downloadedPath,
-              AudioQualityLevel.original,
-              PlaybackSource.downloaded,
-            );
-          },
-        );
-        if (!sourceReady) return;
+      // A bad download must not bypass a healthy offline cache, and a bad
+      // cache must not be opened again by LockCachingAudioSource.
+      var cacheFailed = false;
+      for (final local in [PlaybackSource.downloaded, PlaybackSource.cached]) {
+        final cached = local == PlaybackSource.cached;
+        if (cached && !_ref.read(audioCacheEnabledProvider)) continue;
+        final quality = cached ? effectiveQuality : AudioQualityLevel.original;
+        late final String? path;
+        try {
+          final lookup = cached
+              ? cacheService.getCachedPath(
+                  songId: song.id,
+                  libraryId: libraryId,
+                  quality: quality,
+                )
+              : downloadService.getDownloadedPath(song.id, libraryId);
+          path = await lookup.timeout(_transportTimeout);
+          if (!isCurrentSession()) return;
+          if (path == null || !fileExistsSync(path)) continue;
+          final sourceReady = await _replaceLoadedSource(
+            songId: song.id,
+            label: cached ? 'cache' : 'download',
+            ownsSource: isCurrentSession,
+            setSource: (player) =>
+                _setLocalAudioSource(player, path!, quality, local),
+          );
+          if (!sourceReady) return;
+        } catch (error) {
+          if (!isCurrentSession()) return;
+          _androidNativeQueue = null;
+          _androidCurrentTrack = null;
+          cacheFailed = cached;
+          Logger.warnWithTag(
+            'PLAYBACK_RECOVERY',
+            'local_fallback song=${song.id} source=${local.name} ${playbackErrorSummary(error)}',
+          );
+          continue;
+        }
         _replaceDownloadProgressSubscription(null);
         _usingLockCachingSource = false;
         _currentStreamUrl = null;
         _clearStreamContext();
-        await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+        await _syncPlaybackAfterSourceReady();
         if (!isCurrentSession()) return;
         await _applyPendingSeekIfNeeded();
         if (!isCurrentSession()) return;
-        _seekDbg('source=download path=$downloadedPath');
         state = state.copyWith(
-          currentQuality: AudioQualityLevel.original,
-          playbackSource: PlaybackSource.downloaded,
+          currentQuality: quality,
+          playbackSource: local,
           currentBitRateKbps: _resolveCurrentBitRateKbps(
             song: song,
-            quality: AudioQualityLevel.original,
-            source: PlaybackSource.downloaded,
+            quality: quality,
+            source: local,
           ),
           bufferedPosition: initialDuration,
         );
-        _clearCurrentPlaybackRetry(reason: 'playback_ready_downloaded');
-        if (autoPlay) {
-          await _scrobble(song.id, submission: false);
-          if (!isCurrentSession()) return;
-          _preCacheNextSong();
-        }
-        return;
-      }
-
-      // 2. 检查是否已缓存
-      final cachedPath = _ref.read(audioCacheEnabledProvider)
-          ? await cacheService.getCachedPath(
-              songId: song.id,
-              libraryId: libraryId,
-              quality: effectiveQuality,
-            )
-          : null;
-      if (cachedPath != null && fileExistsSync(cachedPath)) {
-        Logger.info('Playing from cache: ${song.title}');
-        _playDbg(
-          'sid=$debugSession source=cache setFilePath path=$cachedPath '
-          'quality=${effectiveQuality.name}',
-        );
-        final sourceReady = await _replaceLoadedSource(
-          songId: song.id,
-          label: 'cache',
-          ownsSource: () =>
-              _isPlaybackContextCurrent(session: debugSession, songId: song.id),
-          setSource: (player) async {
-            await _setLocalAudioSource(
-              player,
-              cachedPath,
-              effectiveQuality,
-              PlaybackSource.cached,
+        _clearCurrentPlaybackRetry(reason: 'playback_ready_${local.name}');
+        if (_playbackRequested && !_retryCurrentPlaybackOnReconnect) {
+          unawaited(_scrobble(song.id, submission: false));
+          if (cached) {
+            unawaited(
+              _recordMobileCacheSavedBytesForHit(
+                songId: song.id,
+                cacheFilePath: path,
+                libraryId: libraryId,
+              ),
             );
-          },
-        );
-        if (!sourceReady) return;
-        _usingLockCachingSource = false;
-        _currentStreamUrl = null;
-        _clearStreamContext();
-        await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
-        if (!isCurrentSession()) return;
-        await _applyPendingSeekIfNeeded();
-        if (!isCurrentSession()) return;
-        _seekDbg(
-          'source=cache path=$cachedPath quality=${effectiveQuality.name}',
-        );
-        state = state.copyWith(
-          currentQuality: effectiveQuality,
-          playbackSource: PlaybackSource.cached,
-          currentBitRateKbps: _resolveCurrentBitRateKbps(
-            song: song,
-            quality: effectiveQuality,
-            source: PlaybackSource.cached,
-            maxBitRate: effectiveQuality.maxBitRate,
-          ),
-          bufferedPosition: initialDuration,
-        );
-        _clearCurrentPlaybackRetry(reason: 'playback_ready_cached');
-        if (autoPlay) {
-          await _scrobble(song.id, submission: false);
-          if (!isCurrentSession()) return;
-          unawaited(
-            _recordMobileCacheSavedBytesForHit(
-              songId: song.id,
-              cacheFilePath: cachedPath,
-              libraryId: libraryId,
-            ),
-          );
+          }
           _preCacheNextSong();
         }
         return;
@@ -1401,11 +1327,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         return;
       }
       if (activeAddress == null) {
-        _scheduleCurrentPlaybackRetry(
-          song: song,
-          isPreview: false,
-          autoPlay: autoPlay,
-        );
+        _scheduleCurrentPlaybackRetry(song: song, isPreview: false);
         NetworkErrorNotifier.show('网络异常，当前无可用线路');
         return;
       }
@@ -1445,6 +1367,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
       final isLongTrack = (song.duration ?? 0) > 1200; // >20 分钟
       final shouldUseLockCaching =
+          !cacheFailed &&
           !kIsWeb &&
           _ref.read(audioCacheEnabledProvider) &&
           libraryId.isNotEmpty &&
@@ -1454,6 +1377,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
       if (!shouldUseLockCaching) {
         final reason = <String>[
+          if (cacheFailed) 'cache-failed',
           if (!_ref.read(audioCacheEnabledProvider)) 'cache-disabled',
           if (kIsWeb) 'web',
           if (libraryId.isEmpty) 'no-library',
@@ -1501,7 +1425,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             maxBitRate: maxBitRate,
             seekByReloadStream: false,
           );
-          await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+          await _syncPlaybackAfterSourceReady();
           if (!isCurrentSession()) return;
           _seekDbg(
             'source=lock_cache stream quality=${effectiveQuality.name} '
@@ -1579,7 +1503,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             maxBitRate: maxBitRate,
             seekByReloadStream: useServerTimeOffsetSeek,
           );
-          await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+          await _syncPlaybackAfterSourceReady();
           if (!isCurrentSession()) return;
           _seekDbg(
             'source=direct_stream_from_lock_fallback quality=${effectiveQuality.name} '
@@ -1625,7 +1549,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             maxBitRate: maxBitRate,
             seekByReloadStream: useServerTimeOffsetSeek,
           );
-          await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+          await _syncPlaybackAfterSourceReady();
           if (!isCurrentSession()) return;
           _seekDbg(
             'source=direct_stream quality=${effectiveQuality.name} '
@@ -1680,7 +1604,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             maxBitRate: maxBitRate,
             seekByReloadStream: useServerTimeOffsetSeek,
           );
-          await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+          await _syncPlaybackAfterSourceReady();
           if (!isCurrentSession()) return;
           _seekDbg(
             'source=lock_cache_from_direct_fallback '
@@ -1707,9 +1631,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       _clearCurrentPlaybackRetry(reason: 'playback_ready_stream');
 
       // 上报"正在播放"
-      if (autoPlay) {
-        await _scrobble(song.id, submission: false);
-        if (!isCurrentSession()) return;
+      if (_playbackRequested && !_retryCurrentPlaybackOnReconnect) {
+        unawaited(_scrobble(song.id, submission: false));
       }
 
       Logger.info('Playing: ${song.title}');
@@ -1746,11 +1669,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       final hasAvailableRoute = await _refreshRoutesAndCheckAvailability();
       if (!isCurrentSession()) return;
       if (!hasAvailableRoute) {
-        _scheduleCurrentPlaybackRetry(
-          song: song,
-          isPreview: false,
-          autoPlay: autoPlay,
-        );
+        _scheduleCurrentPlaybackRetry(song: song, isPreview: false);
         NetworkErrorNotifier.show('网络异常，当前无可用线路');
         return;
       }
@@ -1767,31 +1686,15 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       // 如果播放失败且没有转码过，尝试转码播放
       if (_needsTranscoding(song.suffix) == null) {
         Logger.info('Original format failed, retrying with MP3 transcoding');
-        await _playWithTranscoding(
-          song,
-          queue: queue,
-          index: index,
-          debugSession: debugSession,
-          autoPlay: autoPlay,
-        );
+        await _playWithTranscoding(song, debugSession: debugSession);
       } else {
-        _scheduleCurrentPlaybackRetry(
-          song: song,
-          isPreview: false,
-          autoPlay: autoPlay,
-        );
+        _scheduleCurrentPlaybackRetry(song: song, isPreview: false);
       }
     }
   }
 
   /// 使用转码方式播放（降级方案）
-  Future<void> _playWithTranscoding(
-    Song song, {
-    List<Song>? queue,
-    int? index,
-    int? debugSession,
-    bool autoPlay = true,
-  }) async {
+  Future<void> _playWithTranscoding(Song song, {int? debugSession}) async {
     // 会话已被更新的 playSong 取代，放弃本次转码重试
     final sid = debugSession ?? _playDebugSession;
     bool isCurrentSession() =>
@@ -1863,7 +1766,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           maxBitRate: 320,
           seekByReloadStream: useServerTimeOffsetSeek,
         );
-        await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+        await _syncPlaybackAfterSourceReady();
         if (!isCurrentSession()) return;
         _seekDbg('source=direct_stream_transcoding mp3 song=${song.id}');
       } catch (e) {
@@ -1915,7 +1818,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           maxBitRate: 320,
           seekByReloadStream: useServerTimeOffsetSeek,
         );
-        await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+        await _syncPlaybackAfterSourceReady();
         if (!isCurrentSession()) return;
         _seekDbg('source=lock_cache_transcoding mp3 song=${song.id}');
       }
@@ -1944,9 +1847,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       _clearCurrentPlaybackRetry(reason: 'playback_ready_transcoding');
 
       // 上报"正在播放"
-      if (autoPlay) {
-        await _scrobble(song.id, submission: false);
-        if (!isCurrentSession()) return;
+      if (_playbackRequested && !_retryCurrentPlaybackOnReconnect) {
+        unawaited(_scrobble(song.id, submission: false));
       }
     } catch (e) {
       Logger.error('Failed to play song even with transcoding', e);
@@ -1958,11 +1860,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         );
         return;
       }
-      _scheduleCurrentPlaybackRetry(
-        song: song,
-        isPreview: false,
-        autoPlay: autoPlay,
-      );
+      _scheduleCurrentPlaybackRetry(song: song, isPreview: false);
       if (!hasAvailableRoute) NetworkErrorNotifier.show('网络异常，当前无可用线路');
     }
   }
@@ -2104,7 +2002,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
     _playDbg('sid=$session active_address_wait start reason=$reason');
     try {
-      final ensured = await _ref.read(ensureActiveAddressProvider.future);
+      final ensured = await _ref
+          .read(ensureActiveAddressProvider.future)
+          .timeout(_routeTimeout);
+      if (!mounted || session != _playDebugSession) return null;
       final dio = _apiClient.dio;
       if (dio.options.baseUrl != ensured.url) {
         dio.options.baseUrl = ensured.url;
@@ -2298,10 +2199,13 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     final player = _audioPlayer;
     if (player == null || !_playbackRequested) return;
     final session = _playDebugSession;
+    final generation = _sourceGeneration;
     unawaited(_wakeGuard.setActive(true, reason: 'play'));
     unawaited(
       player.play().catchError((Object error) {
-        if (mounted && session == _playDebugSession) {
+        if (mounted &&
+            session == _playDebugSession &&
+            generation == _sourceGeneration) {
           _handlePlaybackFailure('play_error', error);
         }
       }),
@@ -2311,9 +2215,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     }
   }
 
-  Future<void> _syncPlaybackAfterSourceReady({required bool autoPlay}) async {
+  Future<void> _syncPlaybackAfterSourceReady() async {
     final session = _playDebugSession;
     await _applyPendingSeekIfNeeded();
+    if (!mounted || session != _playDebugSession) return;
     await _syncNativeLoopMode();
     if (!mounted ||
         session != _playDebugSession ||
@@ -2327,8 +2232,11 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     }
 
     _cancelFade();
-    await _audioPlayer?.pause();
-    if (mounted && state.isPlaying) {
+    await _pauseForTransition();
+    if (mounted &&
+        session == _playDebugSession &&
+        !_playbackRequested &&
+        state.isPlaying) {
       state = state.copyWith(isPlaying: false);
     }
   }
@@ -2516,20 +2424,34 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _transportRequestGeneration += 1;
     bool isCurrentSession() =>
         _isPlaybackContextCurrent(session: debugSession, songId: song.id);
-    _clearCurrentPlaybackRetry(
-      reason: 'play_preview_started',
-      preserveRetrying: _retryingCurrentPlayback,
-    );
 
     late final Song resolvedSong;
     try {
-      resolvedSong = await _resolvePreviewSongForPlayback(song);
+      // A solved preview URL can expire. Keep URL-only entries playable, but
+      // request a fresh URL on recovery when the provider identity is known.
+      final renewable =
+          (song.previewSource?.trim().isNotEmpty ?? false) &&
+          (song.previewTrackId?.trim().isNotEmpty ?? false);
+      resolvedSong = await _resolvePreviewSongForPlayback(
+        _recoveryAttempts > 0 && renewable
+            ? song.copyWith(previewStreamUrl: '')
+            : song,
+      ).timeout(const Duration(seconds: 20));
     } catch (e) {
       Logger.error('Failed to resolve preview song', e);
-      if (_playDebugSession == debugSession) {
+      if (!isCurrentSession()) return;
+      if (e is StateError) {
         await pause();
-        NetworkErrorNotifier.show('试听链接解析失败');
+      } else {
+        await _pauseForTransition();
+        if (!isCurrentSession()) return;
+        _scheduleCurrentPlaybackRetry(
+          song: song,
+          isPreview: true,
+          position: resumePosition,
+        );
       }
+      NetworkErrorNotifier.show('试听链接解析失败');
       return;
     }
     if (_playDebugSession != debugSession) return;
@@ -2540,7 +2462,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
     if (!autoPlay) {
       _cancelFade();
-      await _audioPlayer?.pause();
+      await _pauseForTransition();
       if (_playDebugSession != debugSession) return;
     }
 
@@ -2577,11 +2499,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           .updateEntrySong(entryId, resolvedSong)
           .selectEntry(entryId),
       position: resumePosition,
+      bufferedPosition: Duration.zero,
+      playbackSource: null,
       duration: initialDuration,
       currentBitRateKbps: 0,
     );
 
     _updateMediaItem(resolvedSong);
+    unawaited(_resolvePreviewArtwork(resolvedSong, debugSession, entryId));
 
     try {
       _playDbg(
@@ -2610,7 +2535,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         maxBitRate: null,
         seekByReloadStream: false,
       );
-      await _syncPlaybackAfterSourceReady(autoPlay: autoPlay);
+      await _syncPlaybackAfterSourceReady();
       if (!isCurrentSession()) return;
       await _applyPendingSeekIfNeeded();
       if (!isCurrentSession()) return;
@@ -2634,28 +2559,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         );
         return;
       }
-      final hasAvailableRoute = await _refreshRoutesAndCheckAvailability();
-      if (_playDebugSession != debugSession) {
-        _playDbg(
-          'sid=$debugSession preview abandoned after route refresh '
-          '(current=$_playDebugSession)',
-        );
-        return;
-      }
-      if (!hasAvailableRoute) {
-        _scheduleCurrentPlaybackRetry(
-          song: resolvedSong,
-          isPreview: true,
-          autoPlay: autoPlay,
-        );
-        NetworkErrorNotifier.show('试听播放失败，当前无可用线路');
-        return;
-      }
-      _scheduleCurrentPlaybackRetry(
-        song: resolvedSong,
-        isPreview: true,
-        autoPlay: autoPlay,
-      );
+      // A preview URL is independent of the library's server routes.
+      if (!isCurrentSession()) return;
+      _scheduleCurrentPlaybackRetry(song: resolvedSong, isPreview: true);
       NetworkErrorNotifier.show('试听播放失败');
     }
   }
@@ -2677,20 +2583,62 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       trackId: trackId,
     );
 
-    var coverUrl = song.previewCoverUrl?.trim();
-    final picId = song.previewPicId?.trim() ?? '';
-    if ((coverUrl == null || coverUrl.isEmpty) && picId.isNotEmpty) {
-      coverUrl = await client.resolveCoverUrl(source: source, picId: picId);
-    }
-
     return song.copyWith(
       previewStreamUrl: resolved.url,
-      previewCoverUrl: coverUrl,
       previewQualityLabel: resolved.qualityLabel,
       previewRequestHeaders: resolved.requiredHeaders,
       bitRate: resolved.bitRateKbps,
       suffix: resolved.suffix ?? song.suffix,
     );
+  }
+
+  Future<void> _resolvePreviewArtwork(
+    Song song,
+    int session,
+    String entryId,
+  ) async {
+    final source = song.previewSource?.trim() ?? '';
+    final picId = song.previewPicId?.trim() ?? '';
+    if (source.isEmpty ||
+        picId.isEmpty ||
+        (song.previewCoverUrl?.trim().isNotEmpty ?? false)) {
+      return;
+    }
+    try {
+      final url = await _ref
+          .read(gdMusicApiClientProvider)
+          .resolveCoverUrl(source: source, picId: picId)
+          .timeout(_routeTimeout);
+      if (url == null ||
+          url.isEmpty ||
+          !mounted ||
+          session != _playDebugSession ||
+          state.currentEntryId != entryId ||
+          state.currentSong?.id != song.id) {
+        return;
+      }
+      final updated = state.currentSong!.copyWith(previewCoverUrl: url);
+      state = state.copyWith(
+        playbackQueue: state.playbackQueue.updateEntrySong(entryId, updated),
+      );
+      _updateMediaItem(updated);
+    } catch (error) {
+      Logger.warnWithTag(
+        'PLAYBACK',
+        'preview_art_failed type=${error.runtimeType}',
+      );
+    }
+  }
+
+  Future<void> _pauseForTransition() async {
+    try {
+      await _audioPlayer?.pause().timeout(_transportTimeout);
+    } catch (error) {
+      Logger.warnWithTag(
+        'PLAYBACK',
+        'pause_failed ${playbackErrorSummary(error)}',
+      );
+    }
   }
 
   /// 播放/暂停
@@ -2722,14 +2670,25 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         return;
       }
     }
-    await _audioPlayer?.pause();
-    if (_playDebugSession == playbackSession &&
+    try {
+      await _audioPlayer?.pause().timeout(_transportTimeout);
+    } catch (error) {
+      if (!mounted ||
+          _playDebugSession != playbackSession ||
+          _transportRequestGeneration != transportRequest) {
+        return;
+      }
+      Logger.warnWithTag(
+        'PLAYBACK',
+        'pause_failed_stopping ${playbackErrorSummary(error)}',
+      );
+      await stop();
+      return;
+    }
+    if (mounted &&
+        _playDebugSession == playbackSession &&
         _transportRequestGeneration == transportRequest) {
       await _wakeGuard.setActive(false, reason: 'pause');
-    }
-    if (_playDebugSession != playbackSession ||
-        _transportRequestGeneration != transportRequest) {
-      return;
     }
   }
 
@@ -2737,10 +2696,20 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   @override
   Future<void> play() {
     Logger.infoWithTag('PLAYBACK', 'resume song=${state.currentSong?.id}');
+    final song = state.currentSong;
+    if (song == null) return Future<void>.value();
     _playbackRequested = true;
     _audioHandler?.updateTransportIntent(true);
     _transportRequestGeneration += 1;
     _cancelFade(); // 取消任何进行中的淡入淡出，恢复音量到 1.0
+    if (_retryCurrentPlaybackOnReconnect) {
+      return playSong(
+        song,
+        queue: state.queue,
+        index: state.currentIndex,
+        resumePosition: _retryPosition ?? state.position,
+      );
+    }
     // A transport resume during a seek/source replacement updates intent only.
     // Starting playSong here would invalidate the seek and reload from a stale
     // (often zero) position before the replacement's timeOffset is installed.
@@ -2748,8 +2717,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       return Future<void>.value();
     }
     state = state.copyWith(hasPlaybackError: false);
-    final song = state.currentSong;
-    if (song != null && state.processingState == ProcessingState.completed) {
+
+    if (state.processingState == ProcessingState.completed) {
       return playSong(
         song,
         queue: state.queue,
@@ -2757,8 +2726,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         resumePosition: Duration.zero,
       );
     }
-    if (song != null &&
-        (_loadedSourceSongId != song.id || _recoveryAttempts >= 4)) {
+    if (_loadedSourceSongId != song.id || _recoveryAttempts >= 4) {
       final resumePosition = _retryPosition ?? state.position;
       _recoveryAttempts = 0;
       return playSong(
@@ -2974,6 +2942,13 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       songId: currentSongId,
     );
     final target = _normalizeSeekPosition(position);
+    if (_retryCurrentPlaybackOnReconnect) {
+      // The failed source cannot reliably seek. Resume the replacement at the
+      // latest requested position, even if a route probe is already in flight.
+      _retryPosition = target;
+      state = state.copyWith(position: target);
+      return;
+    }
     state = state.copyWith(isSeeking: true, hasPlaybackError: false);
     _seekAwaitingReady = false;
     final canSeekNow = canSeekLoadedPlayerSource(
@@ -3036,7 +3011,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           _scheduleCurrentPlaybackRetry(
             song: song,
             isPreview: song.isPreview,
-            autoPlay: _playbackRequested,
             position: target,
           );
         }
@@ -3074,14 +3048,25 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         _loadedSourceSongId == state.currentSong?.id;
     final mode = repeat ? LoopMode.one : LoopMode.off;
     if (_nativeLoopMode == mode) return;
+    final generation = _sourceGeneration;
     _nativeLoopMode = mode;
     try {
-      await player.setLoopMode(mode);
+      await player.setLoopMode(mode).timeout(_transportTimeout);
+      if (!mounted ||
+          generation != _sourceGeneration ||
+          _nativeLoopMode != mode) {
+        return;
+      }
       Logger.infoWithTag(
         'PLAYBACK',
         'native_loop=${mode.name} song=${state.currentSong?.id} offsetMs=${_sourcePositionOffset.inMilliseconds}',
       );
     } catch (error) {
+      if (!mounted ||
+          generation != _sourceGeneration ||
+          _nativeLoopMode != mode) {
+        return;
+      }
       _nativeLoopMode = LoopMode.off;
       Logger.warnWithTag(
         'PLAYBACK',
@@ -3132,7 +3117,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   Future<bool> _refreshRoutesAndCheckAvailability() async {
     try {
       final pool = _ref.read(addressPoolProvider);
-      final active = await pool.probeAll();
+      final active = await pool.probeAll().timeout(_routeTimeout);
       if (active?.status == ServerAddressStatus.ok) return true;
       return pool.addresses.any((a) => a.status == ServerAddressStatus.ok);
     } catch (e) {
@@ -3196,6 +3181,19 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     PlaybackQueueState? queue,
     bool persist = true,
   }) async {
+    // Await the platform before reading the cursor. A skip or queue edit can
+    // complete while the mode command is in flight.
+    try {
+      await _audioPlayer
+          ?.setShuffleModeEnabled(false)
+          .timeout(_transportTimeout);
+    } catch (error) {
+      Logger.warnWithTag(
+        'PLAYBACK',
+        'native_shuffle_disable_failed ${playbackErrorSummary(error)}',
+      );
+    }
+    if (!mounted || (queue != null && !_canRestoreSession)) return;
     final previous = state;
     final baseQueue = queue ?? previous.playbackQueue;
     final shuffleChanged = previous.shuffleEnabled != shuffleEnabled;
@@ -3209,14 +3207,11 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
     // Ordering/repeat belong to the notifier, including the Android native
     // lookahead window. Native shuffle must never invent another order.
-    await _audioPlayer?.setShuffleModeEnabled(false);
-    if (mounted) {
-      state = state.copyWith(
-        playbackQueue: nextQueue,
-        loopMode: loopMode,
-        shuffleEnabled: shuffleEnabled,
-      );
-    }
+    state = state.copyWith(
+      playbackQueue: nextQueue,
+      loopMode: loopMode,
+      shuffleEnabled: shuffleEnabled,
+    );
     if (modesChanged || queueChanged) _onQueueOrderChanged();
     await _syncNativeLoopMode();
     if (persist) await _persistPlaybackModes();
@@ -3380,17 +3375,21 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     }
   }
 
+  bool get _canRestoreSession =>
+      mounted && _playDebugSession == 0 && _transportRequestGeneration == 0;
+
   Future<void> _restorePlaybackSession() async {
-    if (!mounted) return;
+    if (!_canRestoreSession) return;
     var restored = false;
     _isRestoringPlaybackSession = true;
 
     try {
       await _ref.read(authStateProvider.notifier).initialized;
+      if (!_canRestoreSession) return;
       final activeLibraryId = _readActiveLibraryId();
       final saved = await _sessions.read(activeLibraryId);
       if (saved == null ||
-          !mounted ||
+          !_canRestoreSession ||
           activeLibraryId != _readActiveLibraryId()) {
         return;
       }
@@ -3405,6 +3404,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           final legacySession = await LocalStorage.getLegacyPlaybackSession(
             libraryId: _currentPlaybackLibraryId,
           );
+          if (!_canRestoreSession ||
+              activeLibraryId != _readActiveLibraryId()) {
+            return;
+          }
           if (legacySession == null) {
             await _sessions.clear(_currentPlaybackLibraryId);
             return;
@@ -3437,6 +3440,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
               persist: false,
             ),
           );
+          if (!_canRestoreSession ||
+              activeLibraryId != _readActiveLibraryId()) {
+            return;
+          }
           if (restoredQueue.currentSong == null) {
             Logger.infoWithTag(
               _playerLogTag,
@@ -3456,11 +3463,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
             queue: state.queue,
             index: restoredQueue.currentIndex,
             autoPlay: false,
+            resumePosition: restoredPosition,
           );
-          if (restoredPosition > Duration.zero) {
-            await seek(restoredPosition);
-          }
-          await pause();
+          if (!mounted) return;
           Logger.infoWithTag(
             _playerLogTag,
             'playback session v2 restored queue=${state.queue.length} '
@@ -3498,12 +3503,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         queue: queue,
         index: restoredIndex,
         autoPlay: false,
+        resumePosition: restoredPosition,
       );
-      if (restoredPosition > Duration.zero) {
-        await seek(restoredPosition);
-      }
-      // 安全策略：恢复会话后始终暂停，避免未确认自动播放出声。
-      await pause();
+      if (!mounted) return;
 
       Logger.infoWithTag(_playerLogTag, 'playback session restored');
       restored = true;
@@ -3517,7 +3519,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       _isRestoringPlaybackSession = false;
       // The v2 restore path returns early. Flush here so it also migrates
       // existing snapshots and records the safe paused state.
-      if (restored && mounted) _schedulePersistPlaybackSession(immediate: true);
+      if (mounted && (restored || _playDebugSession != 0)) {
+        _schedulePersistPlaybackSession(immediate: true);
+      }
     }
   }
 
@@ -3718,6 +3722,50 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _precacheTargetEntryId = null;
     unawaited(_cacheHandler.cancelPrecache());
     _preCacheNextSong();
+  }
+
+  void _handleConfirmedCompletion(AudioPlayer player) {
+    if (!mounted ||
+        _replacingSourceGeneration != null ||
+        _androidNativeQueueTrimming) {
+      return;
+    }
+    // The final state may arrive before sequence events after a suspended
+    // Dart loop. Complete the audible occurrence, not the old Dart cursor.
+    final playlist = _androidNativeQueue;
+    if (playlist != null) {
+      final index = player.currentIndex;
+      final sequence = playlist.sequence;
+      if (index == null || index < 0 || index >= sequence.length) return;
+      _onAndroidNativeSequence(
+        SequenceState(
+          sequence,
+          index,
+          List.generate(sequence.length, (i) => i),
+          false,
+          _nativeLoopMode,
+        ),
+      );
+    }
+    final songId = state.currentSong?.id;
+    final entryId = state.currentEntryId;
+    if (songId == null ||
+        entryId == null ||
+        _loadedSourceSongId != songId ||
+        _loadedSourceEntryId != entryId ||
+        _retryCurrentPlaybackOnReconnect ||
+        !_playbackRequested ||
+        _shouldPreserveSeekPosition() ||
+        (_isHandlingCompletion &&
+            _completionHandlingSongId == songId &&
+            _completionHandlingEntryId == entryId)) {
+      return;
+    }
+    _readyGeneration = null;
+    _isHandlingCompletion = true;
+    _completionHandlingSongId = songId;
+    _completionHandlingEntryId = entryId;
+    unawaited(_onSongCompleted(songId, entryId));
   }
 
   /// 歌曲播放完成
@@ -3957,7 +4005,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           _scheduleCurrentPlaybackRetry(
             song: song,
             isPreview: song.isPreview,
-            autoPlay: _playbackRequested,
             position: target,
           );
         }
@@ -4067,7 +4114,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           '(target=$target, actual=$actualReload), retrying plain seek',
         );
         if (!isCurrentSeek()) return;
-        await player.seek(seekTarget.sourcePosition);
+        await player.seek(seekTarget.sourcePosition).timeout(_seekTimeout);
         return;
       } catch (e) {
         if (!isCurrentSeek()) return;
@@ -4083,7 +4130,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       'sourceOffset=$_sourcePositionOffset '
       'state=${player.processingState.name} lockCache=$_usingLockCachingSource',
     );
-    await player.seek(sourceTarget);
+    await player.seek(sourceTarget).timeout(_seekTimeout);
     if (!isCurrentSeek()) return;
 
     await Future<void>.delayed(const Duration(milliseconds: 220));
@@ -4195,13 +4242,13 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       // focus pauses during a seek must still cancel the playback intent.
       _internalSeekPauseDepth += 1;
       try {
-        await player.pause();
+        await player.pause().timeout(_transportTimeout);
       } finally {
         _internalSeekPauseDepth -= 1;
       }
       if (!isCurrentSeek()) return;
     }
-    await player.seek(sourceTarget);
+    await player.seek(sourceTarget).timeout(_seekTimeout);
     if (!isCurrentSeek()) return;
     if (shouldResume) {
       _startPlayback(fadeIn: false);
@@ -4532,6 +4579,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _activePlaybackEntryId = track.entryId;
     _loadedSourceEntryId = track.entryId;
     _loadedSourceSongId = song.id;
+    _readyGeneration = _sourceGeneration;
     _healthySince = null;
     _bufferingSince = null;
     _lastPolledPlayerPosition = Duration.zero;
@@ -4757,6 +4805,17 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     );
   }
 
+  Future<void> _stopTimedOutLoad(AudioPlayer player) async {
+    try {
+      await player.stop().timeout(_transportTimeout);
+    } catch (error) {
+      Logger.warnWithTag(
+        'PLAYBACK_RECOVERY',
+        'abort_load_failed ${playbackErrorSummary(error)}',
+      );
+    }
+  }
+
   Future<bool> _replaceLoadedSource({
     required String songId,
     required String label,
@@ -4808,11 +4867,12 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     try {
       // Keep playWhenReady off until the new source's logical seek is applied.
       // The service remains playing/loading through the transition above.
-      await player.pause();
-      loadPhase = 'loop_mode';
-      await player.setLoopMode(LoopMode.off);
-      _nativeLoopMode = LoopMode.off;
+      await player.pause().timeout(_transportTimeout);
       if (_sourceGeneration != generation || !ownsSource()) return false;
+      loadPhase = 'loop_mode';
+      await player.setLoopMode(LoopMode.off).timeout(_transportTimeout);
+      if (_sourceGeneration != generation || !ownsSource()) return false;
+      _nativeLoopMode = LoopMode.off;
       loadPhase = 'set_source';
       await setSource(player).timeout(const Duration(seconds: 30));
     } catch (error) {
@@ -4827,7 +4887,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       _loadedSourceSongId = null;
       _loadedSourceEntryId = null;
       if (error is TimeoutException) {
-        await player.stop(); // cancel the native load as well as the Dart wait
+        await _stopTimedOutLoad(player);
       }
       if (_sourceGeneration != generation || !ownsSource()) return false;
       if (label.startsWith('seek_') &&
@@ -4851,7 +4911,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           );
         } catch (rollbackError) {
           if (_sourceGeneration != generation || !ownsSource()) return false;
-          if (rollbackError is TimeoutException) await player.stop();
+          if (rollbackError is TimeoutException) {
+            await _stopTimedOutLoad(player);
+          }
+          if (_sourceGeneration != generation || !ownsSource()) return false;
           Logger.warnWithTag(
             'PLAYBACK_RECOVERY',
             'seek rollback failed song=$songId type=${rollbackError.runtimeType}',
@@ -4859,7 +4922,6 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           _scheduleCurrentPlaybackRetry(
             song: state.currentSong!,
             isPreview: state.currentSong!.isPreview,
-            autoPlay: _playbackRequested,
             position: previousLogicalPosition,
           );
         }
@@ -4894,6 +4956,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
     _loadedSourceSongId = songId;
     _loadedSourceEntryId = _activePlaybackEntryId;
+    if (player.processingState == ProcessingState.ready) {
+      _readyGeneration = generation;
+    }
     _playDbg('source=$label load ready song=$songId generation=$generation');
     Logger.infoWithTag(
       'PLAYBACK',
@@ -4984,6 +5049,29 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     _positionPollTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (!mounted) return;
       if (state.currentSong == null) return;
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          _playbackRequested &&
+          _loadedSourceEntryId == state.currentEntryId &&
+          _loadedSourceEntryId != null &&
+          _replacingSourceGeneration == null) {
+        if (player.processingState == ProcessingState.ready) {
+          _readyGeneration = _sourceGeneration;
+        } else if (player.processingState == ProcessingState.completed &&
+            _readyGeneration == _sourceGeneration &&
+            !_shouldPreserveSeekPosition() &&
+            !_retryCurrentPlaybackOnReconnect) {
+          Logger.infoWithTag(
+            'PLAYBACK',
+            'completed_from_poll generation=$_sourceGeneration',
+          );
+          if (state.processingState != ProcessingState.completed) {
+            state = state.copyWith(processingState: ProcessingState.completed);
+          }
+          _handleConfirmedCompletion(player);
+          return;
+        }
+      }
       _preCacheNextSong();
       final now = _clock();
       final previousPoll = _lastPollAt;
@@ -5011,7 +5099,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         );
       }
       if (_playbackRequested &&
-          player.processingState == ProcessingState.buffering &&
+          (player.processingState == ProcessingState.buffering ||
+              player.processingState == ProcessingState.loading) &&
           _replacingSourceGeneration == null) {
         _healthySince = null;
         _bufferingSince ??= now;
@@ -5038,7 +5127,10 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           _healthySince = null;
         }
       }
-      if (_shouldPreserveSeekPosition()) {
+      if (_shouldPreserveSeekPosition() ||
+          _loadedSourceEntryId == null ||
+          _loadedSourceEntryId != state.currentEntryId ||
+          _retryCurrentPlaybackOnReconnect) {
         return;
       }
 

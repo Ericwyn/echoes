@@ -99,23 +99,21 @@ class CacheManagerHandler {
     final cacheService = _ref.read(audioCacheServiceProvider);
     final effectiveQuality = _ref.read(effectiveQualityProvider);
     final maxBitRate = effectiveQuality.maxBitRate;
-    // 已下载则不需要预缓存
-    final downloaded = await downloadService.isDownloaded(
-      nextSong.id,
-      libraryId,
-    );
-    if (downloaded) return;
-
-    // 已缓存则不需要预缓存
-    final cached = await cacheService.getCachedPath(
-      songId: nextSong.id,
-      libraryId: libraryId,
-      quality: effectiveQuality,
-    );
-    if (cached != null) return;
-
-    if (generation != _generation) return;
     try {
+      // 已下载则不需要预缓存
+      final downloaded = await downloadService.isDownloaded(
+        nextSong.id,
+        libraryId,
+      );
+      if (generation != _generation || downloaded) return;
+
+      // 已缓存则不需要预缓存
+      final cached = await cacheService.getCachedPath(
+        songId: nextSong.id,
+        libraryId: libraryId,
+        quality: effectiveQuality,
+      );
+      if (generation != _generation || cached != null) return;
       final streamUrl = _apiClient.getStreamUrl(
         nextSong.id,
         format: needsTranscoding(nextSong.suffix),

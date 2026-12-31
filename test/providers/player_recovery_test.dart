@@ -22,6 +22,8 @@ import 'package:echoes/providers/audio_cache_provider.dart';
 import 'package:echoes/providers/audio_quality_provider.dart';
 import 'package:echoes/providers/auth_provider.dart';
 import 'package:echoes/providers/download_provider.dart';
+import 'package:echoes/providers/gd_music_provider.dart';
+import 'package:echoes/data/sources/remote/gd_music_api_client.dart';
 import 'package:echoes/providers/music_provider.dart';
 import 'package:echoes/core/network/connectivity_monitor.dart';
 import 'package:echoes/data/models/song.dart';
@@ -35,6 +37,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' as audio;
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class MockPreview extends Mock implements GdMusicApiClient {}
 
 class MockPlayer extends Mock implements audio.AudioPlayer {}
 
@@ -83,6 +87,8 @@ void main() {
   late StreamController<audio.PlayerState> states;
   late StreamController<bool> playingEvents;
   late StreamController<audio.SequenceState?> sequences;
+  late MockPool pool;
+  late MockPreview preview;
   late MockCache cache;
   late MockDownloads downloads;
   var nativeIndex = 0;
@@ -110,6 +116,11 @@ void main() {
       audio.AudioSource.uri(Uri.parse('https://example.invalid')),
     );
   });
+
+  void emitCompletion() {
+    processing = audio.ProcessingState.completed;
+    states.add(audio.PlayerState(true, processing));
+  }
 
   void createFixture({
     DateTime Function()? clock,
@@ -208,7 +219,8 @@ void main() {
     cache = MockCache();
     downloads = MockDownloads();
     final api = MockApi();
-    final pool = MockPool();
+    pool = MockPool();
+    preview = MockPreview();
     final music = MockMusic();
     const route = ServerAddress(
       id: 'route',
@@ -248,6 +260,7 @@ void main() {
     ).thenAnswer((_) async => null);
     container = ProviderContainer(
       overrides: [
+        gdMusicApiClientProvider.overrideWithValue(preview),
         audioCacheServiceProvider.overrideWithValue(cache),
         downloadServiceProvider.overrideWithValue(downloads),
         subsonicApiClientProvider.overrideWithValue(api),
@@ -494,6 +507,358 @@ void main() {
     states.add(audio.PlayerState(playing, processing));
     expect(container.read(playerProvider).isLoading, isFalse);
     expect(playing, isTrue);
+  });
+
+  playbackTest(
+    'disabling cache preserves the current occurrence and next track',
+    (tester) async {
+      final songs = await createNativeCacheFixture(tester);
+      await notifier.next();
+      final before = container.read(playerProvider);
+      final change = container.read(maxCacheSizeProvider.notifier).set(0);
+      await tester.pump();
+      await change;
+      await tester.pump(Duration.zero);
+      final after = container.read(playerProvider);
+      expect(after.queueEntryIds, before.queueEntryIds);
+      expect(after.currentEntryId, before.currentEntryId);
+      expect(after.playbackSource, PlaybackSource.stream);
+      await notifier.next();
+      expect(container.read(playerProvider).currentSong?.id, songs[2].id);
+    },
+  );
+
+  playbackTest(
+    'Android buffering focus loss cancels recovery until external resume',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      createFixture(clock: () => tester.binding.clock.now());
+      await notifier.initialized;
+      await notifier.playSong(song);
+      processing = audio.ProcessingState.buffering;
+      playing = false;
+      playingEvents.add(false);
+      expect(notifier.snapshot.playbackRequested, isFalse);
+      errors.addError(audio.PlayerException(0, 'disconnected'));
+      await tester.pump(const Duration(seconds: 35));
+      expect(loads, 1);
+      expect(playing, isFalse);
+      playing = true;
+      playingEvents.add(true);
+      expect(notifier.snapshot.playbackRequested, isTrue);
+    },
+  );
+
+  playbackTest(
+    'play failure inside a recovery schedules another bounded attempt',
+    (tester) async {
+      createFixture();
+      await notifier.initialized;
+      await notifier.playSong(song);
+      when(
+        () => engine.play(),
+      ).thenAnswer((_) async => throw audio.PlayerException(1, 'start failed'));
+      errors.addError(audio.PlayerException(0, 'network error'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(loads, 2);
+      await tester.pump(const Duration(seconds: 4));
+      expect(loads, 3);
+    },
+  );
+
+  playbackTest(
+    'a stalled native pause cannot block the next track indefinitely',
+    (tester) async {
+      createFixture();
+      await notifier.initialized;
+      await notifier.playQueue([song, song.copyWith(id: 'next')]);
+      final stalled = Completer<void>();
+      var count = 0;
+      when(() => engine.pause()).thenAnswer((_) async {
+        if (++count == 1) await stalled.future;
+      });
+      final next = notifier.next();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump(const Duration(seconds: 2));
+      expect(loads, 2);
+      expect(playing, isTrue);
+      expect(container.read(playerProvider).currentSong?.id, 'next');
+      stalled.complete();
+      await next;
+      await tester.pump();
+      expect(loads, 2);
+    },
+  );
+
+  playbackTest('session restore cannot pause or seek a newer selection', (
+    tester,
+  ) async {
+    final queue = PlaybackQueueState.fromSongs([song], currentIndex: 0);
+    createFixture(
+      restoreSession: true,
+      initialPreferences: {
+        'playback_session_v2': jsonEncode({
+          'version': 2,
+          ...queue.toJson(),
+          'positionMs': 47000,
+        }),
+      },
+    );
+    final old = pendingLoad = Completer<Duration?>();
+    await tester.pump();
+    expect(loads, 1);
+    pendingLoad = null;
+    await notifier.playSong(song.copyWith(id: 'user-selected'));
+    old.complete(const Duration(seconds: 120));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await notifier.initialized;
+    expect(container.read(playerProvider).currentSong?.id, 'user-selected');
+    expect(playing, isTrue);
+    expect(position, Duration.zero);
+  });
+
+  playbackTest('a delayed playback mode write cannot roll back a manual skip', (
+    tester,
+  ) async {
+    createFixture();
+    await notifier.initialized;
+    await notifier.playQueue([song, song.copyWith(id: 'second')]);
+    final wait = Completer<void>();
+    when(
+      () => engine.setShuffleModeEnabled(false),
+    ).thenAnswer((_) => wait.future);
+    final change = notifier.setLoopMode(audio.LoopMode.off);
+    await tester.pump();
+    await notifier.next();
+    wait.complete();
+    await change;
+    expect(container.read(playerProvider).currentSong?.id, 'second');
+    expect(container.read(playerProvider).loopMode, audio.LoopMode.off);
+  });
+
+  playbackTest(
+    'Android download decoder failure falls through to a working cache',
+    (tester) async {
+      final songs = await createNativeCacheFixture(tester);
+      final path = File(
+        '${Directory.systemTemp.path}/echo-bad-${identityHashCode(engine)}.mp3',
+      )..writeAsStringSync('broken');
+      addTearDown(() => path.deleteSync());
+      when(
+        () => downloads.getDownloadedPath(songs[1].id, any()),
+      ).thenAnswer((_) async => path.path);
+      when(() => engine.setAudioSource(any())).thenAnswer((call) async {
+        final playlist =
+            call.positionalArguments.first as audio.ConcatenatingAudioSource;
+        final tag = playlist.sequence.first.tag as AndroidNativeQueueTrack;
+        if (tag.source == PlaybackSource.downloaded) {
+          throw audio.PlayerException(0, 'bad download');
+        }
+        source = playlist;
+        nativeIndex = 0;
+        return const Duration(seconds: 120);
+      });
+      await notifier.next();
+      await tester.pump();
+      expect(
+        container.read(playerProvider).playbackSource,
+        PlaybackSource.cached,
+      );
+      expect(container.read(playerProvider).currentSong?.id, songs[1].id);
+      expect(playing, isTrue);
+      verifyNever(() => pool.probeAll());
+    },
+  );
+
+  playbackTest(
+    'Android offline local recovery does not require a server probe',
+    (tester) async {
+      await createNativeCacheFixture(tester);
+      when(() => pool.probeAll()).thenThrow(StateError('offline'));
+      errors.addError(audio.PlayerException(0, 'renderer failed'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(loads, 2);
+      expect(playing, isTrue);
+      verifyNever(() => pool.probeAll());
+    },
+  );
+
+  playbackTest(
+    'Android recovers a missed completion exactly once at the native cursor',
+    (tester) async {
+      final songs = await createNativeCacheFixture(tester);
+      nativeIndex = 2;
+      processing = audio.ProcessingState.completed;
+      // No sequence or player-state callback arrived after background resume.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(container.read(playerProvider).currentSong?.id, songs.last.id);
+      expect(loads, 2);
+      expect(playing, isTrue);
+    },
+  );
+
+  playbackTest(
+    'Android never infers completion from position or paused state',
+    (tester) async {
+      final songs = await createNativeCacheFixture(tester);
+      position = const Duration(seconds: 120);
+      await tester.pump(const Duration(seconds: 2));
+      await notifier.pause();
+      processing = audio.ProcessingState.completed;
+      await tester.pump(const Duration(seconds: 2));
+      expect(container.read(playerProvider).currentSong?.id, songs.first.id);
+      expect(playing, isFalse);
+      expect(loads, 1);
+    },
+  );
+
+  playbackTest(
+    'Android broken cache is bypassed instead of reopened by lock caching',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      createFixture(withLibrary: true, quality: AudioQualityLevel.original);
+      await notifier.initialized;
+      final folder = Directory.systemTemp.createTempSync('echo-corrupt-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final bad = File('${folder.path}/broken.mp3')
+        ..writeAsStringSync('invalid');
+      when(
+        () => cache.getCachedPath(
+          songId: any(named: 'songId'),
+          libraryId: any(named: 'libraryId'),
+          quality: any(named: 'quality'),
+        ),
+      ).thenAnswer((_) async => bad.path);
+      when(
+        () => engine.setAudioSource(any()),
+      ).thenThrow(audio.PlayerException(0, 'decode error'));
+      await notifier.playSong(
+        Song(id: 'broken', title: 'Broken', duration: 120, suffix: 'mp3'),
+      );
+      await tester.pump();
+      expect(
+        container.read(playerProvider).playbackSource,
+        PlaybackSource.stream,
+      );
+      expect(playing, isTrue);
+      verifyNever(
+        () => cache.getCacheFilePath(
+          songId: any(named: 'songId'),
+          libraryId: any(named: 'libraryId'),
+          quality: any(named: 'quality'),
+        ),
+      );
+      verifyNever(() => pool.probeAll());
+    },
+  );
+
+  playbackTest(
+    'a pending retry respects the latest seek and does not jump back',
+    (tester) async {
+      createFixture();
+      await notifier.initialized;
+      await notifier.playSong(song);
+      position = const Duration(seconds: 15);
+      errors.addError(audio.PlayerException(0, 'dropped'));
+      await notifier.seek(const Duration(seconds: 66));
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        container.read(playerProvider).position,
+        const Duration(seconds: 66),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(loads, 2);
+      expect(position, const Duration(seconds: 66));
+      expect(playing, isTrue);
+    },
+  );
+
+  playbackTest(
+    'a route probe from the previous song cannot block the next recovery',
+    (tester) async {
+      createFixture();
+      await notifier.initialized;
+      final probe = Completer<ServerAddress?>();
+      when(() => pool.probeAll()).thenAnswer((_) => probe.future);
+      await notifier.playQueue([
+        Song(id: 'nas', title: 'NAS', duration: 120, suffix: 'mp3'),
+        song,
+      ]);
+      errors.addError(audio.PlayerException(0, 'lost'));
+      await tester.pump(const Duration(seconds: 2));
+      await notifier.next();
+      errors.addError(audio.PlayerException(0, 'preview lost'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(loads, 3);
+      probe.complete(pool.activeAddress);
+      await tester.pump();
+      expect(container.read(playerProvider).currentSong?.id, song.id);
+      expect(playing, isTrue);
+      expect(loads, 3);
+    },
+  );
+
+  playbackTest(
+    'an old completion arriving after a stream skip is ignored on Android',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      createFixture();
+      await notifier.initialized;
+      await notifier.playQueue([
+        song,
+        song.copyWith(id: 'next'),
+        song.copyWith(id: 'last'),
+      ]);
+      await notifier.next();
+      states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+      await tester.pump();
+      expect(container.read(playerProvider).currentSong?.id, 'next');
+      expect(loads, 2);
+      emitCompletion();
+      await tester.pump();
+      expect(container.read(playerProvider).currentSong?.id, 'last');
+    },
+  );
+
+  playbackTest('expired preview renews independently of NAS and late artwork', (
+    tester,
+  ) async {
+    createFixture();
+    await notifier.initialized;
+    final art = Completer<String?>();
+    when(
+      () => preview.resolveCoverUrl(source: 'demo', picId: 'art'),
+    ).thenAnswer((_) => art.future);
+    when(
+      () => preview.resolveSongUrl(source: 'demo', trackId: 'id'),
+    ).thenAnswer(
+      (_) async =>
+          const GdSongUrlResult(url: 'https://example.invalid/renewed'),
+    );
+    final expired = song.copyWith(
+      previewTrackId: 'id',
+      previewSource: 'demo',
+      previewPicId: 'art',
+    );
+    await notifier.playQueue([expired, song.copyWith(id: 'next')]);
+    errors.addError(audio.PlayerException(403, 'expired'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(loads, 2);
+    expect(
+      container.read(playerProvider).currentSong?.previewStreamUrl,
+      endsWith('renewed'),
+    );
+    verifyNever(() => pool.probeAll());
+    await notifier.next();
+    art.complete('https://example.invalid/previous.jpg');
+    await tester.pump();
+    expect(container.read(playerProvider).currentSong?.id, 'next');
+    expect(container.read(playerProvider).currentSong?.previewCoverUrl, isNull);
   });
 
   playbackTest('Android caches advance natively without another source load', (
@@ -1009,7 +1374,7 @@ void main() {
     await tester.pump();
     await initial;
     await notifier.setPlaybackMode(PlaybackMode.repeatOne, persist: false);
-    states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+    emitCompletion();
     await tester.pump();
     expect(loads, 1);
     verify(() => engine.setLoopMode(audio.LoopMode.one)).called(1);
@@ -1027,13 +1392,13 @@ void main() {
     await notifier.playQueue(<Song>[first, last]);
     await notifier.setPlaybackMode(PlaybackMode.sequential, persist: false);
 
-    states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+    emitCompletion();
     await tester.pump();
     expect(container.read(playerProvider).currentSong?.id, last.id);
     expect(container.read(playerProvider).currentIndex, 1);
     expect(playing, isTrue);
 
-    states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+    emitCompletion();
     await tester.pump();
     final ended = container.read(playerProvider);
     expect(ended.currentSong?.id, last.id);
@@ -1071,7 +1436,7 @@ void main() {
     await notifier.playSong(song);
     clearInteractions(engine);
 
-    states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+    emitCompletion();
     await tester.pump();
     expect(container.read(playerProvider).hasNext, isFalse);
     expect(playing, isFalse);
@@ -1090,7 +1455,7 @@ void main() {
     await notifier.playQueue(<Song>[first, last], startIndex: 1);
     await notifier.setPlaybackMode(PlaybackMode.repeatAll, persist: false);
 
-    states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+    emitCompletion();
     await tester.pump();
     expect(container.read(playerProvider).currentSong?.id, first.id);
     expect(container.read(playerProvider).currentIndex, 0);
@@ -1258,7 +1623,7 @@ void main() {
     await notifier.setShuffleEnabled(true);
 
     expect(container.read(playerProvider).hasNext, isFalse);
-    states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+    emitCompletion();
     await tester.pump();
 
     expect(container.read(playerProvider).hasNext, isFalse);
@@ -1431,7 +1796,7 @@ void main() {
         '60',
       );
       clearInteractions(engine);
-      states.add(audio.PlayerState(true, audio.ProcessingState.completed));
+      emitCompletion();
       await tester.pump();
       expect(loads, 3);
       expect(

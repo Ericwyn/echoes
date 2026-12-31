@@ -82,3 +82,13 @@ flutter test test/core/services/audio_handler_service_test.dart \
 Android CPU 锁在请求播放期间持续持有，暂停、停止、恢复耗尽或引擎销毁时释放，不保持屏幕常亮。Dart 每 20 秒发送心跳，原生侧若 5 分钟未收到心跳会释放锁，防止播放线程失联后无限耗电。锁覆盖原生歌曲结束到 Dart 切换下一首的间隙；它仍不能绕过所有厂商后台限制。系统电池优化状态和设置跳转使用 [Android 官方接口](https://developer.android.com/reference/android/os/PowerManager#isIgnoringBatteryOptimizations(java.lang.String))，不自动修改用户设置。
 
 验证曲尾卡顿时，同时抓取 `adb logcat -b main,system,events,crash -v year,threadtime` 和 `adb shell dumpsys batterystats --history`。原生日志标签 `EchoWakeGuard` 会记录获取、释放以及心跳超时；正常跨曲应保持同一次锁，暂停或停止应出现明确的释放原因。
+
+### 2026-12-31：Android 播放连续性回归
+
+自动化入口：`flutter test --no-pub test/providers/player_recovery_test.dart`。模拟音频引擎可以控制回调先后，不能证明系统焦点、厂商省电策略或真实解码器的行为。以下用例需另做实机验收：
+
+- **冷启动和切歌**：保存非零进度，重启后立刻点另一首；旧恢复不得重新暂停或拖动新歌。切换循环模式的同时用通知栏下一首，曲目与实际声音应一致。包含重复歌曲时按队列项核对。
+- **本地与网络切换**：中间曲目播放时关闭缓存，确认队列、位置及下一首仍在。准备测试专用的坏下载及有效缓存，离线确认能播放缓存；坏缓存联网确认退回网络流。日志查看 `local_fallback`。不要删除真实下载文件。
+- **中断与恢复**：弱网缓冲期间切断蓝牙、拔耳机或接电话，未收到合法恢复意图时不得自己出声。分别在重试倒计时和切换线路时拖动、暂停、切歌；旧请求不得覆盖最后一次操作。持续不可用时应在有限重试后提示，不要无限重试或跳过整列。
+- **曲尾与熄屏**：分别用缓存队列、在线队列和混合队列熄屏跨越至少三个曲尾，核对播放顺序、通知栏和 scrobble。`completed_from_poll` 表示已有原生 completed 状态而轮询接管了处理；仅凭进度条到末尾或 Dart 定时器停顿不能判定完成。系统挂起 Dart 期间，轮询也不能执行。
+- **试听**：让临时地址过期，保留可重新解析的来源与曲目 ID，验证恢复换用新地址。人为延迟封面返回后再切歌，上一首封面不应覆盖新歌。
