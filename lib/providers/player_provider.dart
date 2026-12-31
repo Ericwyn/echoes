@@ -209,6 +209,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   int _lastIgnoredSyntheticPositionLogTick = -1;
   bool _syntheticPositionFallbackActive = false;
   int _playDebugSession = 0;
+  int _favoriteRevision = 0;
+  int? _metadataRefreshSession;
   int? _precacheStartedSession;
   String? _precacheTargetEntryId;
   bool _loggedDurationUnavailableForSong = false;
@@ -867,6 +869,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       if (next?.status == ServerAddressStatus.ok &&
           (previous?.id != next?.id ||
               previous?.status != ServerAddressStatus.ok)) {
+        if (next?.libraryId == _currentPlaybackLibraryId) {
+          _refreshDownloadedSong();
+        }
         unawaited(
           _retryCurrentPlaybackIfNeeded(
             networkType: _lastObservedNetworkType,
@@ -892,6 +897,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
         if (networkType == NetworkType.none || previousType == networkType) {
           return;
         }
+        if (previousType == NetworkType.none) _refreshDownloadedSong();
         unawaited(
           _retryCurrentPlaybackIfNeeded(
             networkType: networkType,
@@ -1998,21 +2004,37 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     }
   }
 
+  void _refreshDownloadedSong() {
+    if (!mounted ||
+        state.playbackSource != PlaybackSource.downloaded ||
+        _currentPlaybackLibraryId != _readActiveLibraryId()) {
+      return;
+    }
+    final song = state.currentSong;
+    if (song != null) _scheduleSongRemoteRefresh(song, _playDebugSession);
+  }
+
   void _scheduleSongRemoteRefresh(Song song, int session) {
+    if (_metadataRefreshSession == session) return;
+    _metadataRefreshSession = session;
     unawaited(() async {
-      final activeAddress = await _ensureActiveAddressForPlayback(
-        session: session,
-        reason: 'song_remote_refresh',
-        logFailure: false,
-      );
-      if (activeAddress == null ||
-          !mounted ||
-          _playDebugSession != session ||
-          state.currentSong?.id != song.id) {
-        return;
+      try {
+        final activeAddress = await _ensureActiveAddressForPlayback(
+          session: session,
+          reason: 'song_remote_refresh',
+          logFailure: false,
+        );
+        if (activeAddress == null ||
+            !mounted ||
+            _playDebugSession != session ||
+            state.currentSong?.id != song.id) {
+          return;
+        }
+        _updateMediaItem(state.currentSong!);
+        await _enrichSongMetadata(song.id, session);
+      } finally {
+        if (_metadataRefreshSession == session) _metadataRefreshSession = null;
       }
-      _updateMediaItem(song);
-      await _enrichSongMetadata(song.id, session);
     }());
   }
 
@@ -2181,17 +2203,46 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     );
   }
 
+  Future<void> _persistDownloadMetadata(String? libraryId, Song song) async {
+    if (kIsWeb || libraryId == null || song.isPreview) return;
+    try {
+      await _ref
+          .read(downloadRepositoryProvider)
+          .savePlaybackMetadata(libraryId, song);
+    } catch (e) {
+      Logger.warnWithTag(_playerLogTag, 'download metadata save failed', e);
+    }
+  }
+
   /// 异步补充歌曲元数据（格式/码率/位深/采样率/声道数），不阻塞播放流程。
   Future<void> _enrichSongMetadata(String songId, int session) async {
+    final libraryId = _currentPlaybackLibraryId;
+    final revision = _favoriteRevision;
     try {
       final fullSong = await _musicRepository.getSong(songId);
-      if (fullSong == null) return;
+      if (fullSong == null || fullSong.id != songId) return;
       // 会话已切换 → 丢弃
-      if (!mounted || _playDebugSession != session) return;
+      if (!mounted ||
+          _playDebugSession != session ||
+          libraryId != _currentPlaybackLibraryId ||
+          libraryId != _readActiveLibraryId()) {
+        return;
+      }
       final current = state.currentSong;
       if (current == null || current.id != songId) return;
-      // 仅在缺失时补充
+      final starred = revision == _favoriteRevision
+          ? fullSong.starred
+          : current.starred;
+      unawaited(
+        _persistDownloadMetadata(
+          libraryId,
+          fullSong.copyWith(starred: starred),
+        ),
+      );
+      // Do not let a delayed getSong undo a newer user action.
       final needsUpdate =
+          current.starred != starred ||
+          (fullSong.path != null && fullSong.path != current.path) ||
           (current.albumId == null && fullSong.albumId != null) ||
           (current.artistId == null && fullSong.artistId != null) ||
           (current.coverArt == null && fullSong.coverArt != null) ||
@@ -2202,6 +2253,8 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           current.channelCount == null;
       if (!needsUpdate) return;
       final enriched = current.copyWith(
+        starred: starred,
+        path: fullSong.path,
         albumId: current.albumId ?? fullSong.albumId,
         artistId: current.artistId ?? fullSong.artistId,
         coverArt: current.coverArt ?? fullSong.coverArt,
@@ -3913,12 +3966,30 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
   /// 切换指定歌曲的收藏状态
   Future<bool?> toggleSongFavorite(Song song) async {
+    final libraryId = _readActiveLibraryId();
     final newStarred = await _favoriteHandler.toggleSongFavorite(
       song: song,
       currentSong: state.currentSong,
       queue: state.queue,
     );
-    if (newStarred == null) return null;
+    if (newStarred == null || !mounted || libraryId != _readActiveLibraryId()) {
+      return null;
+    }
+    _favoriteRevision++;
+    if (libraryId != null && !kIsWeb) {
+      unawaited(
+        _ref
+            .read(downloadRepositoryProvider)
+            .saveFavorite(libraryId, song.id, newStarred)
+            .catchError((Object e) {
+              Logger.warnWithTag(
+                _playerLogTag,
+                'offline favorite save failed',
+                e,
+              );
+            }),
+      );
+    }
 
     final updatedQueue = _favoriteHandler.updateQueueStarred(
       state.queue,
@@ -3940,10 +4011,16 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
   Future<void> refreshSongMetadata(String songId) async {
     if (songId.trim().isEmpty) return;
-
+    final libraryId = _readActiveLibraryId();
     try {
       final fullSong = await _musicRepository.getSong(songId);
-      if (fullSong == null) return;
+      if (!mounted ||
+          fullSong == null ||
+          fullSong.id != songId ||
+          libraryId != _readActiveLibraryId()) {
+        return;
+      }
+      unawaited(_persistDownloadMetadata(libraryId, fullSong));
 
       final currentSong = state.currentSong;
       final updatedQueue = List<Song>.from(state.queue);

@@ -13,6 +13,11 @@ class DownloadTasks extends Table {
   TextColumn get suffix => text().nullable()();
   IntColumn get bitRate => integer().nullable()();
   TextColumn get contentType => text().nullable()();
+  // The Navidrome path is never the device's download path.
+  TextColumn get serverPath => text().nullable()();
+  TextColumn get albumId => text().nullable()();
+  TextColumn get artistId => text().nullable()();
+  BoolColumn get starred => boolean().nullable()();
   TextColumn get filePath => text().nullable()();
   IntColumn get fileSize => integer().nullable()();
   TextColumn get status => text().withDefault(const Constant('pending'))();

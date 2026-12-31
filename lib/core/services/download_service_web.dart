@@ -25,8 +25,9 @@ class DownloadService {
     required Dio dio,
     required SubsonicApiClient apiClient,
     required DownloadRepository repository,
-    required CoverRepository coverRepository,
-    required AudioCacheService cacheService,
+    required CoverRepository Function() coverRepository,
+    required AudioCacheService Function() cacheService,
+    Future<Song?> Function(String)? refreshSong,
     int maxConcurrent = 3,
   }) : _repository = repository;
 
@@ -61,6 +62,10 @@ class DownloadService {
 
   Future<void> cancel(String taskId) async {
     await _repository.deleteTask(taskId);
+  }
+
+  Future<void> restoreCompleted() async {
+    await _repository.restoreCompleted(libraryId);
   }
 
   Future<void> clearCompleted() async {
@@ -112,22 +117,6 @@ class DownloadService {
 
   Future<List<DownloadTask>> getDownloadedTasks({String? libraryId}) async {
     return [];
-  }
-
-  static Song taskToSong(DownloadTask task) {
-    return Song(
-      id: task.songId,
-      title: task.title,
-      artist: task.artist ?? '',
-      album: task.album,
-      coverArt: task.coverArt,
-      duration: task.duration,
-      suffix: task.suffix,
-      bitRate: task.bitRate,
-      contentType: task.contentType,
-      size: task.fileSize,
-      path: task.filePath,
-    );
   }
 
   Future<void> dispose() async {

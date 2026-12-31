@@ -44,6 +44,7 @@ void main() {
               'CREATE TABLE music_libraries (id TEXT PRIMARY KEY)',
             );
             sqlite.execute("INSERT INTO music_libraries VALUES ('a'), ('b')");
+            sqlite.execute('CREATE TABLE download_tasks (id TEXT PRIMARY KEY)');
             sqlite.execute('PRAGMA user_version = 4');
           },
         ),

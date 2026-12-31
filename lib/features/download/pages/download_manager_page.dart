@@ -53,7 +53,16 @@ class DownloadManagerPage extends ConsumerWidget {
           : null,
       body: tasksAsync.when(
         skipLoadingOnReload: false,
-        data: (tasks) => _DownloadTaskList(tasks: tasks),
+        data: (tasks) => tasks.isEmpty && completedCount > 0
+            ? EchoEmptyState(
+                title: '已保留 $completedCount 首本地歌曲',
+                description: '下载记录已清除。恢复记录后可以逐首播放或删除文件。',
+                icon: AppIcons.history,
+                actionLabel: '恢复下载记录',
+                onAction: () =>
+                    ref.read(downloadServiceProvider).restoreCompleted(),
+              )
+            : _DownloadTaskList(tasks: tasks),
         error: (error, stackTrace) => EchoErrorState(
           title: '下载任务加载失败',
           description: '无法读取下载记录，请稍后重试。',
@@ -100,6 +109,14 @@ class DownloadManagerPage extends ConsumerWidget {
               onPressed: () {
                 Navigator.of(sheetContext).pop();
                 service.clearCompleted();
+              },
+            ),
+            EchoActionRow(
+              icon: AppIcons.history,
+              title: '恢复已清除的下载记录',
+              onPressed: () {
+                Navigator.of(sheetContext).pop();
+                service.restoreCompleted();
               },
             ),
             EchoActionRow(

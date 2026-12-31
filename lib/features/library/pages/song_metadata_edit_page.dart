@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/design/echo_design.dart';
 import '../../../core/utils/logger.dart';
 import '../../../data/models/song.dart';
+import '../../../data/repositories/music_repository.dart';
 import '../../../data/sources/remote/embed_service_client.dart';
 import '../../../providers/gd_music_provider.dart';
 import '../../../providers/music_provider.dart';
@@ -47,6 +48,7 @@ class _SongMetadataEditPageState extends ConsumerState<SongMetadataEditPage> {
   bool _isSearching = false;
   bool _hasSearched = false;
   bool _isSubmitting = false;
+  late final MusicRepository? _sourceLibrary;
   String? _errorText;
   String? _searchErrorText;
   MetadataCandidatesResponse? _response;
@@ -79,6 +81,7 @@ class _SongMetadataEditPageState extends ConsumerState<SongMetadataEditPage> {
   @override
   void initState() {
     super.initState();
+    _sourceLibrary = ref.read(musicRepositoryProvider);
     _titleController = TextEditingController();
     _artistController = TextEditingController();
     _albumController = TextEditingController();
@@ -540,17 +543,29 @@ class _SongMetadataEditPageState extends ConsumerState<SongMetadataEditPage> {
     });
 
     try {
-      await _logLatestSongSnapshot();
+      // The queue may contain an old server path or, in older sessions, a
+      // device path. Only a fresh response from the original library is safe.
+      final repository = _sourceLibrary;
+      if (repository == null ||
+          !identical(repository, ref.read(musicRepositoryProvider))) {
+        throw StateError('音乐库已切换或不可用，请重新打开编辑页');
+      }
+      final latest = await repository.getSong(widget.song.id);
+      if (!mounted) return;
+      if (latest == null ||
+          latest.id != widget.song.id ||
+          (latest.path?.trim().isEmpty ?? true) ||
+          !identical(repository, ref.read(musicRepositoryProvider)) ||
+          !identical(config, ref.read(activeEmbedServiceConfigProvider))) {
+        throw StateError('无法确认服务器上的歌曲路径，请重新加载后再试');
+      }
 
       final client = ref.read(embedServiceClientProvider);
       final metadata = _metadataFromForm();
-      Logger.infoWithTag(
-        _logTag,
-        'submit apply songId=${widget.song.id} path="${_normalizeText(widget.song.path)}" title="${metadata.title}" artist="${metadata.artist}" album="${metadata.album}"',
-      );
+      Logger.infoWithTag(_logTag, 'submit apply songId=${latest.id}');
       final jobId = await client.applyMetadata(
         config: config,
-        song: widget.song,
+        song: latest,
         metadata: metadata,
       );
       Logger.infoWithTag(
@@ -643,59 +658,6 @@ class _SongMetadataEditPageState extends ConsumerState<SongMetadataEditPage> {
       ref.invalidate(artistDetailProvider(widget.song.artistId!));
     }
     await ref.read(playerProvider.notifier).refreshSongMetadata(widget.song.id);
-  }
-
-  Future<void> _logLatestSongSnapshot() async {
-    final repository = ref.read(musicRepositoryProvider);
-    if (repository == null) {
-      Logger.warnWithTag(
-        _logTag,
-        'music repository unavailable when comparing song snapshot songId=${widget.song.id}',
-      );
-      return;
-    }
-
-    try {
-      final latestSong = await repository.getSong(widget.song.id);
-      if (latestSong == null) {
-        Logger.warnWithTag(
-          _logTag,
-          'latest song lookup returned null songId=${widget.song.id}',
-        );
-        return;
-      }
-
-      final pagePath = _normalizeText(widget.song.path);
-      final latestPath = _normalizeText(latestSong.path);
-      final pageTitle = _normalizeText(widget.song.title);
-      final latestTitle = _normalizeText(latestSong.title);
-
-      if (pagePath != latestPath || pageTitle != latestTitle) {
-        Logger.warnWithTag(
-          _logTag,
-          'song snapshot mismatch songId=${widget.song.id} '
-          'pagePath="$pagePath" latestPath="$latestPath" '
-          'pageTitle="$pageTitle" latestTitle="$latestTitle"',
-        );
-      } else {
-        Logger.infoWithTag(
-          _logTag,
-          'song snapshot match songId=${widget.song.id} latestPath="$latestPath"',
-        );
-      }
-    } catch (e, stackTrace) {
-      Logger.warnWithTag(
-        _logTag,
-        'latest song lookup failed songId=${widget.song.id}',
-        e,
-      );
-      Logger.debugWithTag(
-        _logTag,
-        'latest song lookup stackTrace songId=${widget.song.id}',
-        null,
-        stackTrace,
-      );
-    }
   }
 
   void _showMessage(

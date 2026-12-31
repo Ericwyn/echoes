@@ -2,13 +2,13 @@
 
 ## 目的
 
-本文说明如何部署 `gdstudio-embeded-service`，并将其接入 Echoes。
+[gdstudio-embeded-service](https://github.com/Azincc/gdstudio-embeded-service) 是独立部署的可选服务。Echoes 通过 HTTP API 连接它，编译客户端时不需要下载服务端源码。
 
-Embed Service 用于接收 Echoes 提交的离线导入任务，完成远程歌曲下载、标签写入、文件落盘以及 Navidrome 扫描触发。若仅使用 Navidrome 播放既有曲库，可不部署该服务。
+Embed Service 用于接收 Echoes 提交的离线导入任务，完成远程歌曲下载、标签写入、文件落盘以及 Navidrome 扫描触发，也用于将歌曲元数据修改写回服务器。若仅使用 Navidrome 播放既有曲库，可不部署该服务。
 
 ## 目录映射要求
 
-当前仓库默认配置中，Embed Service 的目标音乐目录如下：
+以下示例将 Embed Service 的目标音乐目录设为：
 
 ```yaml
 storage:

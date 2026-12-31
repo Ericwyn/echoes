@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 import '../models/download_task.dart';
+import '../models/song.dart';
 import '../sources/database/app_database.dart';
 
 /// 下载任务仓库（Drift CRUD）
@@ -25,6 +26,10 @@ class DownloadRepository {
             suffix: Value(task.suffix),
             bitRate: Value(task.bitRate),
             contentType: Value(task.contentType),
+            serverPath: Value(task.serverPath),
+            albumId: Value(task.albumId),
+            artistId: Value(task.artistId),
+            starred: Value(task.starred),
             filePath: Value(task.filePath),
             fileSize: Value(task.fileSize),
             status: Value(task.status.name),
@@ -46,13 +51,20 @@ class DownloadRepository {
   }
 
   /// 查询指定音乐库的任务
-  Future<List<DownloadTask>> getTasksByLibrary(String libraryId) async {
-    final rows =
-        await (_db.select(_db.downloadTasks)
-              ..where((t) => t.libraryId.equals(libraryId))
-              ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
-            .get();
-    return rows.map(_rowToTask).toList();
+  Future<List<DownloadTask>> getTasksByLibrary(
+    String libraryId, {
+    bool completedOnly = false,
+  }) async {
+    final query = _db.select(_db.downloadTasks)
+      ..where((t) => t.libraryId.equals(libraryId))
+      ..orderBy([
+        (t) => OrderingTerm.desc(t.createdAt),
+        (t) => OrderingTerm.asc(t.id),
+      ]);
+    if (completedOnly) {
+      query.where((t) => t.status.isIn(['completed', 'archived']));
+    }
+    return (await query.get()).map(_rowToTask).toList();
   }
 
   /// 按 songId + libraryId 查询
@@ -64,6 +76,91 @@ class DownloadRepository {
             .getSingleOrNull();
     return row != null ? _rowToTask(row) : null;
   }
+
+  // Only the caller that still owns this paused/failed row may restart it.
+  Future<int> restart(DownloadTask task, Song song) {
+    return (_db.update(_db.downloadTasks)..where(
+          (t) =>
+              t.id.equals(task.id) &
+              t.libraryId.equals(task.libraryId) &
+              t.songId.equals(song.id) &
+              t.status.equals(task.status.name),
+        ))
+        .write(
+          DownloadTasksCompanion(
+            title: Value(song.title),
+            artist: Value(song.artist),
+            album: Value(song.album),
+            artistId: Value(song.artistId),
+            albumId: Value(song.albumId),
+            starred: Value(song.starred),
+            serverPath: Value(song.path),
+            coverArt: Value(song.coverArt ?? task.coverArt),
+            duration: Value(song.duration),
+            suffix: Value(song.suffix ?? task.suffix),
+            bitRate: Value(song.bitRate),
+            contentType: Value(song.contentType),
+            fileSize: Value(song.size),
+            filePath: const Value(null),
+            completedAt: const Value(null),
+            errorMessage: const Value(null),
+            status: const Value('pending'),
+            progress: const Value(0),
+          ),
+        );
+  }
+
+  Future<void> restoreCompleted(String libraryId, {String? taskId}) async {
+    final query = _db.update(_db.downloadTasks)
+      ..where(
+        (t) => t.libraryId.equals(libraryId) & t.status.equals('archived'),
+      );
+    if (taskId != null) query.where((t) => t.id.equals(taskId));
+    await query.write(const DownloadTasksCompanion(status: Value('completed')));
+  }
+
+  Future<void> saveFavorite(String libraryId, String songId, bool value) async {
+    await (_db.update(_db.downloadTasks)..where(
+          (t) => t.libraryId.equals(libraryId) & t.songId.equals(songId),
+        ))
+        .write(DownloadTasksCompanion(starred: Value(value)));
+  }
+
+  Future<void> savePlaybackMetadata(String libraryId, Song song) =>
+      _db.transaction(() async {
+        final task = await getTaskBySongId(song.id, libraryId);
+        if (task == null || task.status != DownloadTaskStatus.completed) return;
+        final path = song.path ?? task.serverPath;
+        final albumId = song.albumId ?? task.albumId;
+        final artistId = song.artistId ?? task.artistId;
+        if (task.serverPath == path &&
+            task.albumId == albumId &&
+            task.artistId == artistId &&
+            task.starred == song.starred) {
+          return;
+        }
+        await (_db.update(_db.downloadTasks)..where(
+              (t) =>
+                  t.id.equals(task.id) &
+                  t.status.isIn(['completed', 'archived']),
+            ))
+            .write(
+              DownloadTasksCompanion(
+                serverPath: Value(path),
+                artistId: Value(artistId),
+                albumId: Value(albumId),
+                starred: Value(song.starred),
+              ),
+            );
+      });
+
+  /// Intermediate checkpoints are not list mutations. The UI observes progress
+  /// through the throttled stream; terminal status writes still notify Drift.
+  Future<int> checkpoint(String id, double progress) => _db.customUpdate(
+    "UPDATE download_tasks SET progress=? WHERE id=? AND status='downloading'",
+    variables: [Variable(progress), Variable(id)],
+    updates: const {},
+  );
 
   /// 更新任务状态和进度
   Future<int> updateTask({
@@ -159,22 +256,11 @@ class DownloadRepository {
                 t.libraryId.equals(libraryId) &
                 t.status.equals('archived').not(),
           )
-          ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]))
+          ..orderBy([
+            (t) => OrderingTerm.desc(t.createdAt),
+            (t) => OrderingTerm.asc(t.id),
+          ]))
         .watch()
-        .distinct((before, after) {
-          // Progress is a separate throttled stream; avoid rebuilding all groups.
-          if (before.length != after.length) return false;
-          for (var i = 0; i < before.length; i++) {
-            final old = before[i], next = after[i];
-            if (old.status == 'downloading' &&
-                next.status == 'downloading' &&
-                old.id == next.id) {
-              continue;
-            }
-            if (old != next) return false;
-          }
-          return true;
-        })
         .map((rows) => rows.map(_rowToTask).toList());
   }
 
@@ -205,6 +291,10 @@ class DownloadRepository {
       suffix: row.suffix,
       bitRate: row.bitRate,
       contentType: row.contentType,
+      serverPath: row.serverPath,
+      albumId: row.albumId,
+      artistId: row.artistId,
+      starred: row.starred,
       filePath: row.filePath,
       fileSize: row.fileSize,
       status: row.status == 'archived'

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 
@@ -37,6 +38,36 @@ Future<int> validateAudioFile(
     throw const FormatException('服务器没有返回音频');
   }
   final frame = bytes.length > 1 && bytes[0] == 255 && bytes[1] & 0xe0 == 0xe0;
+  final mp4 = head.length >= 8 && head.startsWith('ftyp', 4);
+  final known =
+      frame ||
+      mp4 ||
+      const [
+        'ID3',
+        'fLaC',
+        'OggS',
+        'RIFF',
+        'RF64',
+        'FORM',
+        'MAC ',
+        'wvpk',
+        'TTA1',
+        'DSD ',
+        'FRM8',
+        'MPCK',
+        'MP+',
+        '\x1a\x45\xdf\xa3',
+        '\x30\x26\xb2\x75\x8e\x66\xcf\x11',
+      ].any(head.startsWith);
+  // Proxy errors are sometimes mislabeled as audio or octet-stream. For an
+  // unfamiliar binary codec accept an audio MIME, never an arbitrary string.
+  final prefix = utf8.decode(bytes, allowMalformed: true);
+  final plainText = !prefix.contains(
+    RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]'),
+  );
+  if (plainText || (!known && headers != null && !type.startsWith('audio/'))) {
+    throw const FormatException('无法识别音频内容');
+  }
   final matches = switch (originalSuffix?.toLowerCase()) {
     'flac' =>
       head.startsWith('fLaC') ||
@@ -44,7 +75,7 @@ Future<int> validateAudioFile(
     'mp3' || 'mp2' => head.startsWith('ID3') || frame,
     'wav' || 'wave' => head.startsWith('RIFF') || head.startsWith('RF64'),
     'ogg' || 'oga' || 'opus' => head.startsWith('OggS'),
-    'm4a' || 'mp4' => head.length >= 8 && head.startsWith('ftyp', 4),
+    'm4a' || 'mp4' => mp4,
     _ => !requireKnownFormat,
   };
   if (!matches) throw const FormatException('文件与原始音频格式不匹配');

@@ -1,3 +1,5 @@
+import 'song.dart';
+
 /// 下载任务模型
 class DownloadTask {
   final String id;
@@ -11,6 +13,11 @@ class DownloadTask {
   final String? suffix;
   final int? bitRate;
   final String? contentType;
+  // Nullable for legacy entries. filePath is only used for device I/O.
+  final String? serverPath;
+  final String? albumId;
+  final String? artistId;
+  final bool? starred;
   final String? filePath;
   final int? fileSize;
   final DownloadTaskStatus status;
@@ -31,6 +38,10 @@ class DownloadTask {
     this.suffix,
     this.bitRate,
     this.contentType,
+    this.serverPath,
+    this.albumId,
+    this.artistId,
+    this.starred,
     this.filePath,
     this.fileSize,
     this.status = DownloadTaskStatus.pending,
@@ -62,6 +73,10 @@ class DownloadTask {
       suffix: suffix,
       bitRate: bitRate ?? this.bitRate,
       contentType: contentType ?? this.contentType,
+      serverPath: serverPath,
+      albumId: albumId,
+      artistId: artistId,
+      starred: starred,
       filePath: filePath ?? this.filePath,
       fileSize: fileSize ?? this.fileSize,
       status: status ?? this.status,
@@ -71,6 +86,23 @@ class DownloadTask {
       completedAt: completedAt ?? this.completedAt,
     );
   }
+
+  Song toSong() => Song(
+    id: songId,
+    title: title,
+    artist: artist,
+    album: album,
+    coverArt: coverArt,
+    duration: duration,
+    suffix: suffix,
+    bitRate: bitRate,
+    contentType: contentType,
+    size: fileSize,
+    path: serverPath,
+    albumId: albumId,
+    artistId: artistId,
+    starred: starred ?? false,
+  );
 
   /// 获取时长字符串
   String get durationString {

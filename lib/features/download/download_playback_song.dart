@@ -1,4 +1,3 @@
-import '../../core/services/download_service.dart';
 import '../../data/models/download_task.dart';
 import '../../data/models/song.dart';
 
@@ -11,5 +10,5 @@ List<Song> downloadPlaybackQueue(
     if (task.libraryId == libraryId &&
         task.status == DownloadTaskStatus.completed &&
         (task.filePath?.isNotEmpty ?? false))
-      DownloadService.taskToSong(task),
+      task.toSong(),
 ];

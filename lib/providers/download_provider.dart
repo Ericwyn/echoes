@@ -8,6 +8,7 @@ import 'api_provider.dart';
 import 'audio_cache_provider.dart';
 import 'lyrics_cover_provider.dart';
 import 'library_provider.dart';
+import 'music_provider.dart';
 
 /// 下载仓库 Provider
 final downloadRepositoryProvider = Provider<DownloadRepository>((ref) {
@@ -27,8 +28,6 @@ final _handoffProvider = Provider((_) => _Handoff());
 final downloadServiceProvider = Provider<DownloadService>((ref) {
   final repository = ref.watch(downloadRepositoryProvider);
   final apiClient = ref.watch(subsonicApiClientProvider);
-  final coverRepository = ref.watch(coverRepositoryProvider);
-  final cacheService = ref.watch(audioCacheServiceProvider);
 
   // 使用独立的 Dio 实例进行下载（不走 FallbackInterceptor）
   final downloadDio = Dio(
@@ -49,8 +48,10 @@ final downloadServiceProvider = Provider<DownloadService>((ref) {
     dio: downloadDio,
     apiClient: apiClient,
     repository: repository,
-    coverRepository: coverRepository,
-    cacheService: cacheService,
+    // A settings change must not dispose in-flight transfers.
+    coverRepository: () => ref.read(coverRepositoryProvider),
+    cacheService: () => ref.read(audioCacheServiceProvider),
+    refreshSong: (id) async => ref.read(musicRepositoryProvider)?.getSong(id),
   );
 
   ref.onDispose(() {

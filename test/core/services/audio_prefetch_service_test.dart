@@ -24,16 +24,26 @@ void main() {
     server.listen((request) async {
       request.response.headers.contentType = ContentType('audio', 'mpeg');
       request.response.contentLength = 4;
-      request.response.add([1, 2, 3, 4]);
+      request.response.add([0xff, 0xfb, 0x90, 0x64]);
       await request.response.close();
     });
     final path = await service.download(url, '${directory.path}/song.cache');
     expect(path, isNotNull);
-    expect(await File(path!).readAsBytes(), [1, 2, 3, 4]);
+    expect(await File(path!).readAsBytes(), [0xff, 0xfb, 0x90, 0x64]);
     expect(
       File('${directory.path}/song.cache.prefetch.part').existsSync(),
       isFalse,
     );
+  });
+
+  test('HTTP 200 plain text cannot be published as binary audio', () async {
+    server.listen((request) async {
+      request.response.headers.contentType = ContentType.binary;
+      request.response.add('Bad Gateway'.codeUnits);
+      await request.response.close();
+    });
+    expect(await service.download(url, '${directory.path}/song.cache'), isNull);
+    expect(directory.listSync(), isEmpty);
   });
 
   test('server error payload is never registered as playable audio', () async {

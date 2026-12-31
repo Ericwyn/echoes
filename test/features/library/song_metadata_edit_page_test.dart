@@ -2,6 +2,8 @@ import 'package:echoes/core/design/echo_design.dart';
 import 'package:echoes/core/theme/app_theme.dart';
 import 'package:echoes/data/models/embed_service_config.dart';
 import 'package:echoes/data/models/song.dart';
+import 'package:echoes/data/repositories/music_repository.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:echoes/data/sources/remote/embed_service_client.dart';
 import 'package:echoes/data/sources/remote/gd_music_api_client.dart';
 import 'package:echoes/features/library/pages/song_metadata_edit_page.dart';
@@ -27,7 +29,10 @@ final _song = Song(
   path: 'Music/Page song.flac',
 );
 
+class _MockMusic extends Mock implements MusicRepository {}
+
 class _FakeEmbedServiceClient extends EmbedServiceClient {
+  Song? submitted;
   int applyMetadataCalls = 0;
   int candidateJobCalls = 0;
 
@@ -47,6 +52,7 @@ class _FakeEmbedServiceClient extends EmbedServiceClient {
     required Song song,
     required EditableSongMetadata metadata,
   }) async {
+    submitted = song;
     applyMetadataCalls += 1;
     throw StateError('applyMetadata should not be called by validation tests');
   }
@@ -96,6 +102,7 @@ class _FakeGdMusicApiClient extends GdMusicApiClient {
 Future<void> _pumpPage(
   WidgetTester tester, {
   required EmbedServiceClient client,
+  MusicRepository? music,
   GdMusicApiClient? gdClient,
   Song? song,
   double bottomObstruction = 0,
@@ -115,7 +122,7 @@ Future<void> _pumpPage(
         gdMusicApiClientProvider.overrideWithValue(
           gdClient ?? _FakeGdMusicApiClient(),
         ),
-        musicRepositoryProvider.overrideWithValue(null),
+        musicRepositoryProvider.overrideWithValue(music),
       ],
       child: MaterialApp(
         theme: AppTheme.light(),
@@ -415,6 +422,31 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'metadata writes require a fresh server path, never a restored device path',
+    (tester) async {
+      final client = _FakeEmbedServiceClient();
+      final music = _MockMusic();
+      Song? serverSong;
+      when(() => music.getSong(_song.id)).thenAnswer((_) async => serverSong);
+      await _pumpPage(
+        tester,
+        client: client,
+        music: music,
+        song: _song.copyWith(path: '/local/download.flac'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('应用到文件'));
+      await tester.pumpAndSettle();
+      expect(client.applyMetadataCalls, 0);
+      serverSong = _song;
+      await tester.tap(find.text('应用到文件'));
+      await tester.pumpAndSettle();
+      expect(client.submitted?.path, _song.path);
+      expect(client.applyMetadataCalls, 1);
+    },
+  );
 
   testWidgets('rejects non-numeric metadata before applying it', (
     tester,

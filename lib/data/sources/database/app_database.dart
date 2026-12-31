@@ -27,7 +27,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -66,6 +66,13 @@ class AppDatabase extends _$AppDatabase {
         }
       }
       if (from < 5) await _createPlaybackAndIndexTables();
+      // Before v3 createTable above already installs the current schema.
+      if (from >= 3 && from < 6) {
+        await m.addColumn(downloadTasks, downloadTasks.serverPath);
+        await m.addColumn(downloadTasks, downloadTasks.albumId);
+        await m.addColumn(downloadTasks, downloadTasks.artistId);
+        await m.addColumn(downloadTasks, downloadTasks.starred);
+      }
     },
   );
 

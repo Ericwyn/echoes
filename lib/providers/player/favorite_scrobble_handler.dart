@@ -11,7 +11,6 @@ import '../../core/utils/logger.dart';
 import '../music_provider.dart';
 import '../api_provider.dart';
 
-
 const _logTag = 'PLAYER';
 
 /// 独立的收藏/Scrobble 处理器
@@ -97,9 +96,9 @@ class FavoriteScrobbleHandler {
           break;
         }
       }
-      final currentStarred =
-          queueSong?.starred ??
-          (currentSong?.id == song.id ? currentSong!.starred : song.starred);
+      final currentStarred = currentSong?.id == song.id
+          ? currentSong!.starred
+          : (queueSong?.starred ?? song.starred);
       final newStarred = !currentStarred;
       await _musicRepository.setSongStarred(song.id, newStarred);
       Logger.info('Toggled favorite for ${song.title}: $newStarred');
@@ -111,11 +110,7 @@ class FavoriteScrobbleHandler {
   }
 
   /// 更新队列中指定歌曲的收藏状态
-  List<Song> updateQueueStarred(
-    List<Song> queue,
-    String songId,
-    bool starred,
-  ) {
+  List<Song> updateQueueStarred(List<Song> queue, String songId, bool starred) {
     return queue.map((s) {
       if (s.id != songId) return s;
       return s.copyWith(starred: starred);

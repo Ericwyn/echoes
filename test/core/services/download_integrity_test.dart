@@ -16,6 +16,11 @@ import 'package:echoes/data/repositories/cover_repository.dart';
 import 'package:echoes/data/repositories/download_repository.dart';
 import 'package:echoes/data/sources/database/app_database.dart';
 import 'package:echoes/data/sources/subsonic_api_client.dart';
+import 'package:echoes/providers/api_provider.dart';
+import 'package:echoes/providers/audio_cache_provider.dart';
+import 'package:echoes/providers/lyrics_cover_provider.dart';
+import 'package:echoes/providers/download_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:sqlite3/open.dart';
@@ -92,13 +97,17 @@ void main() {
     );
   }
 
-  DownloadService start([Dio? transport]) {
+  DownloadService start([
+    Dio? transport,
+    Future<Song?> Function(String)? refresh,
+  ]) {
     return DownloadService(
       dio: transport ?? Dio(),
+      refreshSong: refresh,
       apiClient: api,
       repository: jobs,
-      coverRepository: CoverRepository(sources: []),
-      cacheService: cache,
+      coverRepository: () => CoverRepository(sources: []),
+      cacheService: () => cache,
       libraryId: 'A',
     );
   }
@@ -186,6 +195,12 @@ void main() {
       expect((await downloads.getDownloadedTasks()).single.songId, 'song');
       expect(await downloads.cleanOrphanFiles(), 0);
       expect(await output().exists(), isTrue);
+      await downloads.enqueue(song, libraryId: 'A');
+      expect((await jobs.watchTasks('A').first).single.filePath, output().path);
+      await downloads.clearCompleted();
+      await downloads.restoreCompleted();
+      expect((await jobs.watchTasks('A').first).single.songId, 'song');
+      expect(requests, 1);
     },
   );
   test(
@@ -367,6 +382,193 @@ void main() {
       await cache.clearAllAudioCache();
       expect(await active.exists(), isTrue);
       expect(await downloads.getDownloadedPath('song', 'A'), output().path);
+    },
+  );
+  test('unverified 206 is discarded, not joined to stale audio', () async {
+    final partial = File('${output().path}.part');
+    await partial.parent.create(recursive: true);
+    await partial.writeAsBytes([...audio.take(399), 1]);
+    await File('${partial.path}.etag').writeAsString('"old"');
+    final ranges = <String?>[];
+    server.listen((r) async {
+      ranges.add(r.headers.value('range'));
+      r.response.headers.contentType = ContentType('audio', 'flac');
+      if (ranges.length == 1) {
+        r.response.statusCode = 206;
+        r.response.headers.set('content-range', 'bytes 400-999/1000');
+        r.response.add(audio.sublist(400));
+      } else {
+        r.response.add(audio);
+      }
+      await r.response.close();
+    });
+    await downloads.enqueue(song, libraryId: 'A');
+    await waitFor(DownloadTaskStatus.completed);
+    expect(ranges, ['bytes=400-', null]);
+    expect(await output().readAsBytes(), audio);
+  });
+
+  for (final fromPage in [false, true]) {
+    test(
+      'new size replaces failed snapshot on ${fromPage ? "manual retry" : "re-enqueue"}',
+      () async {
+        await downloads.dispose();
+        final fresh = song.copyWith(
+          path: 'server/file.flac',
+          artistId: 'artist',
+          albumId: 'album',
+          starred: true,
+        );
+        downloads = start(null, (_) async => fresh);
+        server.listen((r) async {
+          r.response.headers.contentType = ContentType('audio', 'flac');
+          r.response.add(audio);
+          await r.response.close();
+        });
+        await downloads.enqueue(song.copyWith(size: 990), libraryId: 'A');
+        final failed = await waitFor(DownloadTaskStatus.failed);
+        if (fromPage) {
+          await downloads.resume(failed.id);
+        } else {
+          await downloads.enqueue(fresh, libraryId: 'A');
+        }
+        final result = await waitFor(DownloadTaskStatus.completed);
+        expect(result.fileSize, 1000);
+        expect(result.filePath, output().path);
+        expect(result.toSong().path, fresh.path);
+        expect(result.toSong().artistId, 'artist');
+        expect(result.toSong().albumId, 'album');
+        expect(result.toSong().starred, isTrue);
+        await jobs.saveFavorite('A', song.id, false);
+        expect(
+          (await downloads.getDownloadedTasks()).single.toSong().starred,
+          isFalse,
+        );
+      },
+    );
+  }
+
+  test(
+    'checkpoints persist without waking task lists; a state change still wakes them',
+    () async {
+      await jobs.createTask(
+        DownloadTask(
+          id: 'id',
+          libraryId: 'A',
+          songId: 'x',
+          title: 'Song',
+          createdAt: 1,
+          status: DownloadTaskStatus.downloading,
+        ),
+      );
+      final events = <DownloadTaskStatus>[];
+      final ready = Completer<void>(), paused = Completer<void>();
+      final sub = jobs.watchTasks('A').listen((list) {
+        events.add(list.single.status);
+        if (!ready.isCompleted) ready.complete();
+        if (list.single.status == DownloadTaskStatus.paused) paused.complete();
+      });
+      addTearDown(sub.cancel);
+      await ready.future;
+      await jobs.checkpoint('id', .5);
+      expect((await jobs.getTask('id', 'A'))!.progress, .5);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await jobs.updateTask(taskId: 'id', status: DownloadTaskStatus.paused);
+      await paused.future.timeout(const Duration(seconds: 2));
+      expect(events, [
+        DownloadTaskStatus.downloading,
+        DownloadTaskStatus.paused,
+      ]);
+    },
+  );
+
+  test(
+    'changing cache and cover settings preserves download workers',
+    () async {
+      await downloads.dispose();
+      final container = ProviderContainer(
+        overrides: [
+          downloadRepositoryProvider.overrideWithValue(jobs),
+          subsonicApiClientProvider.overrideWithValue(api),
+          audioCacheServiceProvider.overrideWith(
+            (_) => _CountingCache(repository: repo, db: db),
+          ),
+          coverRepositoryProvider.overrideWith(
+            (_) => CoverRepository(sources: []),
+          ),
+        ],
+      );
+      final service = container.read(downloadServiceProvider);
+      await service.initialized;
+      container.invalidate(audioCacheServiceProvider);
+      container.invalidate(coverRepositoryProvider);
+      await container.pump();
+      expect(container.read(downloadServiceProvider), same(service));
+      container.dispose();
+    },
+  );
+
+  test(
+    'v5 migration keeps local files distinct and can backfill archived metadata',
+    () async {
+      final legacy = AppDatabase.forTesting(
+        NativeDatabase.memory(
+          setup: (sqlite) {
+            sqlite.execute(
+              """CREATE TABLE download_tasks(id TEXT PRIMARY KEY, library_id TEXT, song_id TEXT, title TEXT, artist TEXT, album TEXT,cover_art TEXT,duration INTEGER,suffix TEXT,bit_rate INTEGER,content_type TEXT,file_path TEXT,file_size INTEGER,status TEXT,progress REAL,error_message TEXT,created_at INTEGER,completed_at INTEGER)""",
+            );
+            sqlite.execute(
+              "INSERT INTO download_tasks(id,library_id,song_id,title,file_path,status,progress,created_at) VALUES ('a','A','song','Song','/device/song.flac','archived',1,1)",
+            );
+            sqlite.execute('PRAGMA user_version=5');
+          },
+        ),
+      );
+      addTearDown(legacy.close);
+      final store = DownloadRepository(legacy);
+      final before = (await store.getTask('a', 'A'))!;
+      expect(before.toSong().path, isNull);
+      await store.savePlaybackMetadata(
+        'A',
+        song.copyWith(
+          path: 'server/song.flac',
+          starred: true,
+          artistId: 'artist',
+        ),
+      );
+      final after = (await store.getTask('a', 'A'))!;
+      expect(after.filePath, '/device/song.flac');
+      expect(after.toSong().path, 'server/song.flac');
+      expect(after.starred, isTrue);
+      expect(after.artistId, 'artist');
+      expect(await store.watchTasks('A').first, isEmpty);
+    },
+  );
+
+  test(
+    'bounded local checks preserve database order and skip missing files',
+    () async {
+      await output().parent.create(recursive: true);
+      for (var i = 0; i < 20; i++) {
+        final file = File('${output().parent.path}/$i.flac');
+        if (i != 12) await file.writeAsBytes(audio);
+        await jobs.createTask(
+          DownloadTask(
+            id: '$i',
+            libraryId: 'A',
+            songId: '$i',
+            title: 'Song',
+            createdAt: i,
+            status: DownloadTaskStatus.completed,
+            filePath: file.path,
+            fileSize: 1000,
+          ),
+        );
+      }
+      expect((await downloads.getDownloadedTasks()).map((t) => t.songId), [
+        for (var i = 19; i >= 0; i--)
+          if (i != 12) '$i',
+      ]);
     },
   );
 }

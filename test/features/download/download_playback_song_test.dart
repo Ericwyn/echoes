@@ -25,7 +25,11 @@ void main() {
       ], 'A');
       expect(songs.single.title, 'Song A');
       expect(songs.single.artworkReference, artwork);
-      expect(songs.single.path, '/A/song.flac');
+      expect(
+        songs.single.path,
+        isNull,
+        reason: 'Legacy device paths must never be used as Navidrome paths',
+      );
     },
   );
 }

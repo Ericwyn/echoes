@@ -40,16 +40,23 @@ Future<int> transferOriginal({
   final range = RegExp(
     r'^bytes (\d+)-(\d+)/(\d+)$',
   ).firstMatch(headers.value('content-range') ?? '');
+  final total = int.tryParse(range?[3] ?? '');
   if (response.statusCode == 416 ||
       (append &&
           (offset == 0 ||
               range == null ||
               int.tryParse(range[1]!) != offset ||
-              int.parse(range[2]!) + 1 != int.parse(range[3]!) ||
-              (nextTag.isNotEmpty && nextTag != tag)))) {
+              total == null ||
+              total <= offset ||
+              int.tryParse(range[2]!) != total - 1 ||
+              ((originalSize ?? 0) > 0 && originalSize != total) ||
+              nextTag != tag))) {
     await body.stream.listen(null).cancel();
     if (await validator.exists()) await validator.delete();
     if (offset == 0) throw const FormatException('无效的下载范围');
+    // A missing or changed validator is not proof that the prefix belongs
+    // to this response. Discard it and retry once without a Range header.
+    if (await partial.exists()) await partial.delete();
     return transferOriginal(
       dio: dio,
       url: url,
@@ -61,7 +68,7 @@ Future<int> transferOriginal({
     );
   }
   final expected = append
-      ? int.parse(range![3]!)
+      ? total
       : int.tryParse(headers.value('content-length') ?? '');
   if (!append) {
     if (await validator.exists()) await validator.delete();

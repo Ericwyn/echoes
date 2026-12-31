@@ -26,8 +26,9 @@ class DownloadService {
   final Dio _dio;
   final SubsonicApiClient _apiClient;
   final DownloadRepository _repository;
-  final CoverRepository _coverRepository;
-  final AudioCacheService _cacheService;
+  final CoverRepository Function() _coverRepository;
+  final Future<Song?> Function(String)? _refreshSong;
+  final AudioCacheService Function() _cacheService;
   final int maxConcurrent;
 
   final _activeDownloads = <String, CancelToken>{};
@@ -35,6 +36,7 @@ class DownloadService {
   final _progressController = StreamController<Map<String, double>>.broadcast();
   final _progress = <String, double>{};
   bool _queuePaused = false;
+  int _pauseGeneration = 0;
 
   final String libraryId;
   final void Function()? onFilesChanged;
@@ -49,8 +51,9 @@ class DownloadService {
     required Dio dio,
     required SubsonicApiClient apiClient,
     required DownloadRepository repository,
-    required CoverRepository coverRepository,
-    required AudioCacheService cacheService,
+    required CoverRepository Function() coverRepository,
+    required AudioCacheService Function() cacheService,
+    Future<Song?> Function(String)? refreshSong,
     required this.libraryId,
     this.onFilesChanged,
     Future<void>? previousShutdown,
@@ -58,6 +61,7 @@ class DownloadService {
   }) : _dio = dio,
        _apiClient = apiClient,
        _repository = repository,
+       _refreshSong = refreshSong,
        _coverRepository = coverRepository,
        _cacheService = cacheService {
     initialized = _recover(previousShutdown);
@@ -93,19 +97,25 @@ class DownloadService {
     if (!_current) return;
     if (existing != null) {
       if (existing.status == DownloadTaskStatus.completed) {
-        if (await getDownloadedPath(song.id, libraryId) != null || !_current) {
+        if (await getDownloadedPath(song.id, libraryId) != null) {
+          if (_current) {
+            await _repository.restoreCompleted(libraryId, taskId: existing.id);
+          }
           return;
         }
+        if (!_current) return;
         await _repository.deleteTask(existing.id);
       } else {
         if (existing.status == DownloadTaskStatus.failed ||
             existing.status == DownloadTaskStatus.paused) {
-          await resume(existing.id);
+          await _resume(existing.id, song);
         }
         return;
       }
     }
     if (!_current) return;
+    // Existing paused rows stay paused; a new explicit download can run.
+    _queuePaused = false;
     await _repository.createTask(
       DownloadTask(
         id: const Uuid().v4(),
@@ -120,6 +130,10 @@ class DownloadService {
         bitRate: song.bitRate,
         contentType: song.contentType,
         fileSize: song.size,
+        serverPath: song.path,
+        artistId: song.artistId,
+        albumId: song.albumId,
+        starred: song.starred,
         createdAt: DateTime.now().millisecondsSinceEpoch,
       ),
     );
@@ -160,7 +174,20 @@ class DownloadService {
     );
   }
 
-  Future<void> resume(String taskId) async {
+  Future<void> resume(String taskId) => _resume(taskId, null);
+
+  final _restarting = <String>{};
+  Future<void> _resume(String taskId, Song? fresh) async {
+    if (!_restarting.add(taskId)) return;
+    try {
+      await _resumeOnce(taskId, fresh);
+    } finally {
+      _restarting.remove(taskId);
+    }
+  }
+
+  Future<void> _resumeOnce(String taskId, Song? fresh) async {
+    final generation = _pauseGeneration;
     await initialized;
     await _workers[taskId];
     if (!_current) return;
@@ -171,12 +198,46 @@ class DownloadService {
             task.status != DownloadTaskStatus.failed)) {
       return;
     }
+    if (fresh == null &&
+        task.status == DownloadTaskStatus.failed &&
+        _refreshSong != null) {
+      try {
+        fresh = await _refreshSong(
+          task.songId,
+        ).timeout(const Duration(seconds: 6));
+      } on Exception {
+        /* Retry the existing request if metadata is offline. */
+      }
+    }
+    if (!_current ||
+        generation != _pauseGeneration ||
+        (fresh != null && fresh.id != task.songId)) {
+      return;
+    }
+    if (fresh != null) {
+      if (fresh.size != task.fileSize ||
+          (fresh.suffix != null && fresh.suffix != task.suffix) ||
+          fresh.path != task.serverPath) {
+        final oldPath = await _getSavePath(
+          libraryId,
+          task.songId,
+          task.suffix ?? 'mp3',
+        );
+        if (!_current) return;
+        await _deleteIfPresent(File('$oldPath.part.etag'));
+        await _deleteIfPresent(File('$oldPath.part'));
+      }
+      if (!_current || generation != _pauseGeneration) return;
+      await _repository.restart(task, fresh);
+    } else {
+      await _repository.updateTask(
+        taskId: taskId,
+        onlyIf: task.status,
+        status: DownloadTaskStatus.pending,
+      );
+    }
+    if (generation != _pauseGeneration) return;
     _queuePaused = false;
-    await _repository.updateTask(
-      taskId: taskId,
-      onlyIf: task.status,
-      status: DownloadTaskStatus.pending,
-    );
     _processQueue();
   }
 
@@ -204,6 +265,10 @@ class DownloadService {
     if (await file.exists()) await file.delete();
   }
 
+  Future<void> restoreCompleted() async {
+    if (_current) await _repository.restoreCompleted(libraryId);
+  }
+
   Future<void> clearCompleted() async {
     if (_current) await _repository.clearCompleted(libraryId);
   }
@@ -211,6 +276,7 @@ class DownloadService {
   Future<void> pauseAll() async {
     await initialized;
     if (!_current) return;
+    _pauseGeneration++;
     _queuePaused = true;
     for (final token in _activeDownloads.values.toList()) {
       token.cancel('paused');
@@ -311,7 +377,7 @@ class DownloadService {
   Future<int?> _copyOriginal(DownloadTask task, File partial) async {
     if ((task.fileSize ?? 0) <= 0 || task.suffix == null) return null;
     try {
-      final entry = await _cacheService.lookupCacheEntry(
+      final entry = await _cacheService().lookupCacheEntry(
         songId: task.songId,
         libraryId: libraryId,
         quality: AudioQualityLevel.original,
@@ -354,11 +420,7 @@ class DownloadService {
       writes = writes
           .then((_) async {
             if (owns()) {
-              await _repository.updateTask(
-                taskId: task.id,
-                onlyIf: DownloadTaskStatus.downloading,
-                progress: value,
-              );
+              await _repository.checkpoint(task.id, value);
             }
           })
           .catchError((Object e) {
@@ -600,7 +662,8 @@ class DownloadService {
 
     String? startAfterSourceId;
     while (true) {
-      final result = await _coverRepository.getCoverUrlWithSource(
+      if (!_current) return null;
+      final result = await _coverRepository().getCoverUrlWithSource(
         artist: artist,
         album: album,
         coverArtId: coverLookupId,
@@ -802,43 +865,44 @@ class DownloadService {
     if (!_current || (libraryId != null && libraryId != this.libraryId)) {
       return [];
     }
-    final tasks = await _repository.getTasksByLibrary(this.libraryId);
-    final roots = await _getManagedDownloadRootPaths();
-    final result = <DownloadTask>[];
-    for (final task in tasks) {
-      final path = task.filePath;
-      if (task.status != DownloadTaskStatus.completed ||
-          path == null ||
-          !roots.any(
-            (root) => isPathWithinRoot(rootDir: root, candidatePath: path),
-          )) {
-        continue;
-      }
-      if (await _intact(task)) result.add(task);
-    }
-    return _current ? result : [];
-  }
-
-  /// 将 DownloadTask 转换为 Song 模型（供播放器使用）
-  static Song taskToSong(DownloadTask task) {
-    return Song(
-      id: task.songId,
-      title: task.title,
-      artist: task.artist ?? '',
-      album: task.album,
-      coverArt: task.coverArt,
-      duration: task.duration,
-      suffix: task.suffix,
-      bitRate: task.bitRate,
-      contentType: task.contentType,
-      size: task.fileSize,
-      path: task.filePath,
+    final tasks = await _repository.getTasksByLibrary(
+      this.libraryId,
+      completedOnly: true,
     );
+    final roots = await _getManagedDownloadRootPaths();
+    // Keep the DB order even when filesystem calls finish out of order. Do not
+    // fan out thousands of stat requests or queue more work after a switch.
+    final valid = List<bool>.filled(tasks.length, false);
+    var cursor = 0;
+    Future<void> checkFiles() async {
+      while (_current && cursor < tasks.length) {
+        final index = cursor++;
+        final task = tasks[index];
+        final path = task.filePath;
+        if (path == null ||
+            !roots.any(
+              (root) => isPathWithinRoot(rootDir: root, candidatePath: path),
+            )) {
+          continue;
+        }
+        valid[index] = await _intact(task);
+      }
+    }
+
+    await Future.wait(
+      List.generate(tasks.length.clamp(0, 8), (_) => checkFiles()),
+    );
+    if (!_current) return [];
+    return [
+      for (var i = 0; i < tasks.length; i++)
+        if (valid[i]) tasks[i],
+    ];
   }
 
   Future<void> dispose() async {
     _disposed = true;
     _emitTimer?.cancel();
+    _pauseGeneration++;
     _queuePaused = true;
     for (final token in _activeDownloads.values) {
       token.cancel('Service disposed');
