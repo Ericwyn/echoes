@@ -9,7 +9,6 @@ import '../../../providers/palette_provider.dart';
 import '../../../providers/player_provider.dart';
 import '../../../widgets/echo_artwork.dart';
 import '../widgets/current_lyrics_panel.dart';
-import '../widgets/player_backdrop.dart';
 import '../widgets/play_queue_sheet.dart';
 import '../widgets/song_action.dart';
 import '../widgets/song_options_sheet.dart';
@@ -71,9 +70,11 @@ class _DesktopPlayerWorkspaceState
   @override
   Widget build(BuildContext context) {
     final song = ref.watch(playerProvider.select((state) => state.currentSong));
+    final media = ref.watch(playerSurfaceMediaVisualsProvider);
     final visuals =
-        ref.watch(playerSurfaceMediaVisualsProvider) ??
-        EchoMediaVisuals.fromThemeColors(context.echoColors);
+        media ?? EchoMediaVisuals.fromThemeColors(context.echoColors);
+    // Match the desktop toolbar across the entire pane, not just its top edge.
+    final background = media?.stageBase ?? context.echoColors.surface;
 
     if (song == null) {
       return const EchoEmptyState(
@@ -89,98 +90,90 @@ class _DesktopPlayerWorkspaceState
       child: Builder(
         builder: (context) {
           final spacing = context.echoSpacing;
-          return Stack(
+          return ColoredBox(
             key: const ValueKey<String>('echo-desktop-player-workspace'),
-            fit: StackFit.expand,
-            children: <Widget>[
-              Positioned.fill(
-                child: EchoPlayerBackdrop(
-                  visuals: visuals,
-                  mode: EchoPlayerBackdropMode.stage,
-                ),
-              ),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final compact =
-                      constraints.maxWidth < 820 || constraints.maxHeight < 520;
+            color: background,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact =
+                    constraints.maxWidth < 820 || constraints.maxHeight < 520;
 
-                  if (compact) {
-                    return Padding(
-                      padding: EdgeInsets.all(spacing.md),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          _DesktopWorkspaceHeader(
-                            song: song,
-                            panel: widget.panel,
-                            isFullScreen: widget.isFullScreen,
-                            onToggleFullScreen: widget.onToggleFullScreen,
-                            onPanelChanged: widget.onPanelChanged,
-                            onClose: widget.onClose,
-                            onOpenArtist: widget.onOpenArtist,
-                            onOpenAlbum: widget.onOpenAlbum,
-                            compact: true,
-                          ),
-                          SizedBox(height: spacing.sm),
-                          const EchoDivider(),
-                          SizedBox(height: spacing.xs),
-                          Expanded(child: _buildActivePanel()),
-                        ],
-                      ),
-                    );
-                  }
-
-                  final panelPadding = spacing.xl;
-                  final columnGap = spacing.xxl;
-                  final artworkWidth = (constraints.maxWidth * 0.36)
-                      .clamp(280.0, 440.0)
-                      .toDouble();
-                  final coverSize = (artworkWidth - panelPadding * 2)
-                      .clamp(240.0, 400.0)
-                      .toDouble();
-
+                if (compact) {
                   return Padding(
-                    padding: EdgeInsets.all(panelPadding),
-                    child: Row(
+                    padding: EdgeInsets.all(spacing.md),
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        SizedBox(
-                          width: artworkWidth,
-                          child: _DesktopArtworkPane(
-                            song: song,
-                            size: coverSize,
-                            onOpenArtist: widget.onOpenArtist,
-                            onOpenAlbum: widget.onOpenAlbum,
-                          ),
+                        _DesktopWorkspaceHeader(
+                          song: song,
+                          panel: widget.panel,
+                          isFullScreen: widget.isFullScreen,
+                          onToggleFullScreen: widget.onToggleFullScreen,
+                          onPanelChanged: widget.onPanelChanged,
+                          onClose: widget.onClose,
+                          onOpenArtist: widget.onOpenArtist,
+                          onOpenAlbum: widget.onOpenAlbum,
+                          compact: true,
                         ),
-                        SizedBox(width: columnGap),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              _DesktopWorkspaceHeader(
-                                song: song,
-                                panel: widget.panel,
-                                isFullScreen: widget.isFullScreen,
-                                onToggleFullScreen: widget.onToggleFullScreen,
-                                onPanelChanged: widget.onPanelChanged,
-                                onClose: widget.onClose,
-                                onOpenArtist: widget.onOpenArtist,
-                                onOpenAlbum: widget.onOpenAlbum,
-                              ),
-                              SizedBox(height: spacing.md),
-                              const EchoDivider(),
-                              SizedBox(height: spacing.sm),
-                              Expanded(child: _buildActivePanel()),
-                            ],
-                          ),
-                        ),
+                        SizedBox(height: spacing.sm),
+                        const EchoDivider(),
+                        SizedBox(height: spacing.xs),
+                        Expanded(child: _buildActivePanel()),
                       ],
                     ),
                   );
-                },
-              ),
-            ],
+                }
+
+                final panelPadding = spacing.xl;
+                final columnGap = spacing.xxl;
+                final artworkWidth = (constraints.maxWidth * 0.36)
+                    .clamp(280.0, 440.0)
+                    .toDouble();
+                final coverSize = (artworkWidth - panelPadding * 2)
+                    .clamp(240.0, 400.0)
+                    .toDouble();
+
+                return Padding(
+                  padding: EdgeInsets.all(panelPadding),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      SizedBox(
+                        width: artworkWidth,
+                        child: _DesktopArtworkPane(
+                          song: song,
+                          size: coverSize,
+                          onOpenArtist: widget.onOpenArtist,
+                          onOpenAlbum: widget.onOpenAlbum,
+                        ),
+                      ),
+                      SizedBox(width: columnGap),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            _DesktopWorkspaceHeader(
+                              song: song,
+                              panel: widget.panel,
+                              isFullScreen: widget.isFullScreen,
+                              onToggleFullScreen: widget.onToggleFullScreen,
+                              onPanelChanged: widget.onPanelChanged,
+                              onClose: widget.onClose,
+                              onOpenArtist: widget.onOpenArtist,
+                              onOpenAlbum: widget.onOpenAlbum,
+                            ),
+                            SizedBox(height: spacing.md),
+                            const EchoDivider(),
+                            SizedBox(height: spacing.sm),
+                            Expanded(child: _buildActivePanel()),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           );
         },
       ),

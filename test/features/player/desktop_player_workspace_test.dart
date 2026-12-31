@@ -2,7 +2,6 @@ import 'package:echoes/core/theme/app_theme.dart';
 import 'package:echoes/core/design/tokens/echo_colors.dart';
 import 'package:echoes/data/models/song.dart';
 import 'package:echoes/features/player/pages/desktop_player_workspace.dart';
-import 'package:echoes/features/player/widgets/player_backdrop.dart';
 import 'package:echoes/providers/lyrics_cover_provider.dart';
 import 'package:echoes/providers/palette_provider.dart';
 import 'package:echoes/providers/player_provider.dart';
@@ -59,11 +58,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final backdrop = tester.widget<EchoPlayerBackdrop>(
-      find.byType(EchoPlayerBackdrop),
+    final backdrop = tester.widget<ColoredBox>(
+      find.byKey(const ValueKey<String>('echo-desktop-player-workspace')),
     );
-    expect(backdrop.visuals, same(visuals));
-    expect(backdrop.decoration.gradient, isNotNull);
+    expect(backdrop.color, visuals.stageBase);
 
     final title = tester.widget<Text>(find.text(song.title).first);
     expect(title.style?.color, visuals.foreground);
@@ -86,7 +84,6 @@ void main() {
     );
     final theme = AppTheme.light();
     final themeColors = theme.extension<EchoColors>()!;
-    final themeVisuals = EchoMediaVisuals.fromThemeColors(themeColors);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -116,10 +113,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final backdrop = tester.widget<EchoPlayerBackdrop>(
-      find.byType(EchoPlayerBackdrop),
+    final backdrop = tester.widget<ColoredBox>(
+      find.byKey(const ValueKey<String>('echo-desktop-player-workspace')),
     );
-    expect(backdrop.visuals, themeVisuals);
+    expect(backdrop.color, themeColors.surface);
     expect(tester.takeException(), isNull);
   });
 

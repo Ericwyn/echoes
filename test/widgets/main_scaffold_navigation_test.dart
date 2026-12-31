@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:echoes/core/theme/app_theme.dart';
 import 'package:echoes/core/design/echo_design.dart';
@@ -16,12 +17,12 @@ import 'package:echoes/providers/player_provider.dart';
 import 'package:echoes/providers/palette_provider.dart';
 import 'package:echoes/providers/player_appearance_provider.dart';
 import 'package:echoes/providers/lyrics_cover_provider.dart';
-import 'package:echoes/features/player/widgets/player_backdrop.dart';
 import 'package:echoes/widgets/echo_app_shell/echo_desktop_window_chrome.dart';
 import 'package:echoes/widgets/main_scaffold.dart';
 import 'package:echoes/widgets/echo_app_shell/echo_network_status_bar.dart';
 import 'package:echoes/widgets/song_list_item.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OffsetLayer;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -152,17 +153,50 @@ void main() {
           final sidebarColor =
               (tester.widget<DecoratedBox>(sidebar).decoration as BoxDecoration)
                   .color;
-          Color stageTop() {
-            final backdrop = tester.widget<EchoPlayerBackdrop>(
-              find.byType(EchoPlayerBackdrop),
+          Future<void> expectUniformBackground() async {
+            final workspace = tester.getRect(
+              find.byKey(
+                const ValueKey<String>('echo-desktop-player-workspace'),
+              ),
             );
-            return (backdrop.decoration.gradient! as LinearGradient)
-                .colors
-                .first;
+            // Sample the empty gutter, away from artwork, lyrics and controls.
+            final x = workspace.left + 8;
+            final samples = <Offset>[
+              tester.getCenter(toolbar),
+              Offset(x, workspace.top + 16),
+              Offset(x, workspace.center.dy),
+              Offset(x, workspace.bottom - 16),
+            ];
+            final root = tester.binding.renderViews.single;
+            final layer = root.debugLayer! as OffsetLayer;
+            final pixels = await tester.runAsync(() async {
+              final image = await layer.toImage(Offset.zero & root.size);
+              try {
+                final bytes = (await image.toByteData(
+                  format: ui.ImageByteFormat.rawRgba,
+                ))!;
+                return [
+                  for (final point in samples)
+                    bytes.getUint32(
+                      4 * (point.dy.floor() * image.width + point.dx.floor()),
+                    ),
+                ];
+              } finally {
+                image.dispose();
+              }
+            });
+            expect(
+              pixels,
+              everyElement(pixels![2]),
+              reason: 'toolbar, header, middle and bottom should match',
+            );
           }
 
           void expectImmersive() {
-            expect(decoration().color, stageTop());
+            expect(
+              decoration().color,
+              harness.container.read(palette).stageBase,
+            );
             expect(decoration().border, isNull);
             expect(
               (tester.widget<DecoratedBox>(sidebar).decoration as BoxDecoration)
@@ -183,6 +217,7 @@ void main() {
 
           await tester.tap(find.bySemanticsLabel('打开歌词'));
           await tester.pumpAndSettle();
+          await expectUniformBackground();
           expectImmersive();
           final firstColor = decoration().color;
           await tester.tap(find.widgetWithText(TextButton, '播放队列'));
@@ -191,11 +226,13 @@ void main() {
           harness.container.read(palette.notifier).state =
               EchoMediaVisuals.fallback(seed: const Color(0xFFBDD9EF));
           await tester.pumpAndSettle();
+          await expectUniformBackground();
           expectImmersive();
           expect(decoration().color, isNot(firstColor));
           harness.container.read(dynamicBackground.notifier).state = false;
           await tester.pumpAndSettle();
           expect(decoration(), normal);
+          await expectUniformBackground();
           harness.container.read(dynamicBackground.notifier).state = true;
           await tester.pumpAndSettle();
           expectImmersive();
