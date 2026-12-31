@@ -11,8 +11,8 @@ class CoverAliasStore extends ChangeNotifier {
 
   final int maxAlbums;
   final int maxReferencesPerAlbum;
-  final LinkedHashMap<String, Set<String>> _byAlbum =
-      LinkedHashMap<String, Set<String>>();
+  final LinkedHashMap<String, List<String>> _byAlbum =
+      LinkedHashMap<String, List<String>>();
 
   String? lookup(
     String libraryId,
@@ -23,7 +23,7 @@ class CoverAliasStore extends ChangeNotifier {
     if (key == null) return null;
     final references = _byAlbum[key];
     if (references == null || references.isEmpty) return null;
-    for (final reference in references.toList().reversed) {
+    for (final reference in references.reversed) {
       if (!excludedReferences.contains(reference)) {
         _touch(key, references);
         return reference;
@@ -37,19 +37,30 @@ class CoverAliasStore extends ChangeNotifier {
     final normalizedReference = reference.trim();
     if (key == null || normalizedReference.isEmpty) return;
 
-    final references = _byAlbum.remove(key) ?? <String>{};
-    final changed = !references.contains(normalizedReference);
+    final previous = _byAlbum.remove(key);
+    if (previous != null &&
+        previous.isNotEmpty &&
+        previous.last == normalizedReference) {
+      _byAlbum[key] = previous;
+      return;
+    }
+    final references = [...?previous];
     references.remove(normalizedReference);
     references.add(normalizedReference);
     while (references.length > maxReferencesPerAlbum) {
-      references.remove(references.first);
+      references.removeAt(0);
     }
-    _byAlbum[key] = references;
+    _byAlbum[key] = List.unmodifiable(references);
     while (_byAlbum.length > maxAlbums) {
       _byAlbum.remove(_byAlbum.keys.first);
     }
-    if (changed) notifyListeners();
+    notifyListeners();
   }
+
+  // Immutable per-album identity for Riverpod.select. Reading a selector must
+  // not promote every visible album in the LRU on an unrelated notification.
+  List<String>? referencesFor(String libraryId, String albumId) =>
+      _byAlbum[_albumKey(libraryId, albumId)];
 
   int get albumCount => _byAlbum.length;
 
@@ -62,7 +73,7 @@ class CoverAliasStore extends ChangeNotifier {
     return '$normalizedLibraryId:$normalizedAlbumId';
   }
 
-  void _touch(String key, Set<String> references) {
+  void _touch(String key, List<String> references) {
     if (_byAlbum.length <= 1 || _byAlbum.keys.last == key) return;
     _byAlbum.remove(key);
     _byAlbum[key] = references;

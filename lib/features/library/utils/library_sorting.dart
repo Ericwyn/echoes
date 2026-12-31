@@ -67,50 +67,49 @@ List<Song> sortSongs(List<Song> songs, SongSortOption option) {
   }
 
   final sorted = List<Song>.of(songs);
-  sorted.sort((left, right) => compareSongsForSort(left, right, option));
+  sorted.sort(songComparator(option));
   return sorted;
 }
 
-/// Compares two songs using the same ordering as [sortSongs].
-///
-/// Keeping the comparator public lets callers sort richer row models while
-/// retaining metadata such as a song's original position in a playlist.
-int compareSongsForSort(Song left, Song right, SongSortOption option) {
-  switch (option) {
-    case SongSortOption.defaultOrder:
-      return 0;
-    case SongSortOption.alphabeticalAsc:
-      return _compareSongAlphabetically(left, right);
-    case SongSortOption.alphabeticalDesc:
-      return _compareDescendingBy(
-        _compareSongAlphabetically(left, right),
-        fallback: () => 0,
-      );
-    case SongSortOption.durationAsc:
-      return _compareAscending(
-        left.duration ?? -1,
-        right.duration ?? -1,
-        fallback: () => _compareSongAlphabetically(left, right),
-      );
-    case SongSortOption.durationDesc:
-      return _compareDescending(
-        left.duration ?? -1,
-        right.duration ?? -1,
-        fallback: () => _compareSongAlphabetically(left, right),
-      );
-    case SongSortOption.updatedAsc:
-      return _compareAscending(
-        left.created?.millisecondsSinceEpoch ?? -1,
-        right.created?.millisecondsSinceEpoch ?? -1,
-        fallback: () => _compareSongAlphabetically(left, right),
-      );
-    case SongSortOption.updatedDesc:
-      return _compareDescending(
-        left.created?.millisecondsSinceEpoch ?? -1,
-        right.created?.millisecondsSinceEpoch ?? -1,
-        fallback: () => _compareSongAlphabetically(left, right),
-      );
-  }
+/// Scope keys to one sort, not the lifetime of the library. Duration and date
+/// sorts only need a pinyin key for songs with equal primary values.
+Comparator<Song> songComparator(SongSortOption option) {
+  final keys = _SortKeys();
+  return (left, right) {
+    int byName() => keys.song(left, right);
+    switch (option) {
+      case SongSortOption.defaultOrder:
+        return 0;
+      case SongSortOption.alphabeticalAsc:
+        return byName();
+      case SongSortOption.alphabeticalDesc:
+        return _compareDescendingBy(byName(), fallback: () => 0);
+      case SongSortOption.durationAsc:
+        return _compareAscending(
+          left.duration ?? -1,
+          right.duration ?? -1,
+          fallback: byName,
+        );
+      case SongSortOption.durationDesc:
+        return _compareDescending(
+          left.duration ?? -1,
+          right.duration ?? -1,
+          fallback: byName,
+        );
+      case SongSortOption.updatedAsc:
+        return _compareAscending(
+          left.created?.millisecondsSinceEpoch ?? -1,
+          right.created?.millisecondsSinceEpoch ?? -1,
+          fallback: byName,
+        );
+      case SongSortOption.updatedDesc:
+        return _compareDescending(
+          left.created?.millisecondsSinceEpoch ?? -1,
+          right.created?.millisecondsSinceEpoch ?? -1,
+          fallback: byName,
+        );
+    }
+  };
 }
 
 enum PlaylistSortOption {
@@ -163,28 +162,29 @@ List<Playlist> sortPlaylists(
   }
 
   final sorted = List<Playlist>.of(playlists);
+  final keys = _SortKeys();
   sorted.sort((left, right) {
     switch (option) {
       case PlaylistSortOption.defaultOrder:
         return 0;
       case PlaylistSortOption.alphabeticalAsc:
-        return _comparePlaylistAlphabetically(left, right);
+        return keys.playlist(left, right);
       case PlaylistSortOption.alphabeticalDesc:
         return _compareDescendingBy(
-          _comparePlaylistAlphabetically(left, right),
+          keys.playlist(left, right),
           fallback: () => 0,
         );
       case PlaylistSortOption.durationAsc:
         return _compareAscending(
           left.duration,
           right.duration,
-          fallback: () => _comparePlaylistAlphabetically(left, right),
+          fallback: () => keys.playlist(left, right),
         );
       case PlaylistSortOption.durationDesc:
         return _compareDescending(
           left.duration,
           right.duration,
-          fallback: () => _comparePlaylistAlphabetically(left, right),
+          fallback: () => keys.playlist(left, right),
         );
       case PlaylistSortOption.updatedAsc:
         return _compareAscending(
@@ -194,7 +194,7 @@ List<Playlist> sortPlaylists(
           right.changed?.millisecondsSinceEpoch ??
               right.created?.millisecondsSinceEpoch ??
               -1,
-          fallback: () => _comparePlaylistAlphabetically(left, right),
+          fallback: () => keys.playlist(left, right),
         );
       case PlaylistSortOption.updatedDesc:
         return _compareDescending(
@@ -204,50 +204,58 @@ List<Playlist> sortPlaylists(
           right.changed?.millisecondsSinceEpoch ??
               right.created?.millisecondsSinceEpoch ??
               -1,
-          fallback: () => _comparePlaylistAlphabetically(left, right),
+          fallback: () => keys.playlist(left, right),
         );
     }
   });
   return sorted;
 }
 
-int _compareSongAlphabetically(Song left, Song right) {
-  return _compareAlphabetically(
-    primaryLeft: left.title,
-    primaryRight: right.title,
-    secondaryLeft: left.artist,
-    secondaryRight: right.artist,
+class _SortKeys {
+  final _pinyin = <String, String>{};
+  String _key(String value) => _pinyin.putIfAbsent(
+    value,
+    () => PinyinUtils.getPinyin(value).toLowerCase(),
   );
-}
 
-int _comparePlaylistAlphabetically(Playlist left, Playlist right) {
-  return _compareAlphabetically(
-    primaryLeft: left.name,
-    primaryRight: right.name,
-    secondaryLeft: left.owner,
-    secondaryRight: right.owner,
-  );
-}
+  int song(Song left, Song right) {
+    return _compareAlphabetically(
+      primaryLeft: left.title,
+      primaryRight: right.title,
+      secondaryLeft: left.artist,
+      secondaryRight: right.artist,
+    );
+  }
 
-int _compareAlphabetically({
-  required String primaryLeft,
-  required String primaryRight,
-  String? secondaryLeft,
-  String? secondaryRight,
-}) {
-  final leftPinyin = PinyinUtils.getPinyin(primaryLeft).toLowerCase();
-  final rightPinyin = PinyinUtils.getPinyin(primaryRight).toLowerCase();
-  final primaryResult = leftPinyin.compareTo(rightPinyin);
-  if (primaryResult != 0) return primaryResult;
+  int playlist(Playlist left, Playlist right) {
+    return _compareAlphabetically(
+      primaryLeft: left.name,
+      primaryRight: right.name,
+      secondaryLeft: left.owner,
+      secondaryRight: right.owner,
+    );
+  }
 
-  final leftRaw = primaryLeft.toLowerCase();
-  final rightRaw = primaryRight.toLowerCase();
-  final rawResult = leftRaw.compareTo(rightRaw);
-  if (rawResult != 0) return rawResult;
+  int _compareAlphabetically({
+    required String primaryLeft,
+    required String primaryRight,
+    String? secondaryLeft,
+    String? secondaryRight,
+  }) {
+    final leftPinyin = _key(primaryLeft);
+    final rightPinyin = _key(primaryRight);
+    final primaryResult = leftPinyin.compareTo(rightPinyin);
+    if (primaryResult != 0) return primaryResult;
 
-  final leftSecondary = (secondaryLeft ?? '').toLowerCase();
-  final rightSecondary = (secondaryRight ?? '').toLowerCase();
-  return leftSecondary.compareTo(rightSecondary);
+    final leftRaw = primaryLeft.toLowerCase();
+    final rightRaw = primaryRight.toLowerCase();
+    final rawResult = leftRaw.compareTo(rightRaw);
+    if (rawResult != 0) return rawResult;
+
+    final leftSecondary = (secondaryLeft ?? '').toLowerCase();
+    final rightSecondary = (secondaryRight ?? '').toLowerCase();
+    return leftSecondary.compareTo(rightSecondary);
+  }
 }
 
 int _compareDescending(

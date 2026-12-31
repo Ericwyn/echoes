@@ -38,6 +38,21 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
 
   SongSortOption _sortOption = SongSortOption.defaultOrder;
   bool _restoredSortOption = false;
+  List<Song>? _sourceSongs;
+  SongSortOption? _processedSort;
+  late List<_PlaylistSongEntry> _entries;
+  late List<Song> _sortedSongs;
+
+  void _prepareRows(List<Song> source) {
+    if (identical(source, _sourceSongs) && _processedSort == _sortOption) {
+      return;
+    }
+    _entries = _sortPlaylistEntries(source, _sortOption);
+    _sortedSongs = _entries.map((entry) => entry.song).toList(growable: false);
+    _sourceSongs = source;
+    _processedSort = _sortOption;
+  }
+
   final Set<int> _selectedSongIndexes = <int>{};
   bool _selectionMode = false;
   bool _isRemovingSongs = false;
@@ -196,13 +211,9 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
                       );
               }
 
-              final entries = _sortPlaylistEntries(
-                playlist.songs ?? const <Song>[],
-                _sortOption,
-              );
-              final songs = entries
-                  .map((entry) => entry.song)
-                  .toList(growable: false);
+              _prepareRows(playlist.songs ?? const <Song>[]);
+              final entries = _entries;
+              final songs = _sortedSongs;
               return Align(
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
@@ -647,10 +658,8 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
     Playlist playlist,
     bool hasActiveLibrary,
   ) async {
-    final sortedSongs = sortSongs(
-      playlist.songs ?? const <Song>[],
-      _sortOption,
-    );
+    _prepareRows(playlist.songs ?? const <Song>[]);
+    final sortedSongs = _sortedSongs;
     final action = await showPlaylistOptionsSheet(
       context: context,
       playlist: playlist,
@@ -828,8 +837,9 @@ List<_PlaylistSongEntry> _sortPlaylistEntries(
     return entries;
   }
 
+  final compare = songComparator(option);
   entries.sort((left, right) {
-    final comparison = compareSongsForSort(left.song, right.song, option);
+    final comparison = compare(left.song, right.song);
     return comparison == 0
         ? left.originalIndex.compareTo(right.originalIndex)
         : comparison;

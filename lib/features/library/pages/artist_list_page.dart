@@ -7,7 +7,6 @@ import '../../../data/models/artist.dart';
 import '../../../providers/music_provider.dart';
 import '../../../providers/navigation_provider.dart';
 import '../../../utils/az_item.dart';
-import '../../../utils/pinyin_helper.dart';
 import '../../../widgets/visible_remote_retry_scope.dart';
 import '../widgets/library_collection_components.dart';
 import 'artist_detail_page.dart';
@@ -22,35 +21,19 @@ class ArtistListPage extends ConsumerStatefulWidget {
 
 class _ArtistListPageState extends ConsumerState<ArtistListPage> {
   List<AzItem<Artist>> _azArtists = const <AzItem<Artist>>[];
-  int _artistsSignature = 0;
+  List<Artist>? _sourceArtists;
+  List<String> _indexTags = const [];
 
-  int _buildSignature(List<Artist> artists) {
-    return Object.hashAll(
-      artists.map(
-        (artist) => Object.hash(
-          artist.id,
-          artist.name,
-          artist.albumCount,
-          artist.starred,
-        ),
-      ),
-    );
-  }
-
-  void _processArtists(List<Artist> artists, int signature) {
+  void _processArtists(List<Artist> artists) {
+    if (identical(_sourceArtists, artists)) return;
     final items = artists
-        .map((artist) {
-          return AzItem<Artist>(
-            data: artist,
-            tag: PinyinUtils.getFirstChar(artist.name),
-            namePinyin: PinyinUtils.getPinyin(artist.name),
-          );
-        })
+        .map((artist) => AzItem.named(artist, artist.name))
         .toList(growable: false);
     SuspensionUtil.sortListBySuspensionTag(items);
     SuspensionUtil.setShowSuspensionStatus(items);
     _azArtists = items;
-    _artistsSignature = signature;
+    _indexTags = SuspensionUtil.getTagIndexList(items);
+    _sourceArtists = artists;
   }
 
   @override
@@ -88,11 +71,7 @@ class _ArtistListPageState extends ConsumerState<ArtistListPage> {
               );
             }
 
-            final signature = _buildSignature(artists);
-            if (signature != _artistsSignature ||
-                _azArtists.length != artists.length) {
-              _processArtists(artists, signature);
-            }
+            _processArtists(artists);
 
             return Align(
               alignment: Alignment.topCenter,
@@ -141,7 +120,7 @@ class _ArtistListPageState extends ConsumerState<ArtistListPage> {
                         ],
                       );
                     },
-                    indexBarData: SuspensionUtil.getTagIndexList(_azArtists),
+                    indexBarData: _indexTags,
                     indexBarWidth: 24,
                     indexBarMargin: EdgeInsetsDirectional.only(
                       end: context.echoSpacing.xxs,

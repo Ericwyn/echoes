@@ -9,11 +9,14 @@ class PinyinUtils {
   static String getFirstChar(String str) {
     if (str.isEmpty) return '#';
 
-    String pinyin = PinyinUtils.getPinyin(str);
+    return initialFromPinyin(getPinyin(str));
+  }
+
+  static String initialFromPinyin(String pinyin) {
     if (pinyin.isEmpty) return '#';
 
     String firstChar = pinyin.substring(0, 1).toUpperCase();
-    if (RegExp('[A-Z]').hasMatch(firstChar)) {
+    if (firstChar.compareTo('A') >= 0 && firstChar.compareTo('Z') <= 0) {
       return firstChar;
     } else {
       return '#';
@@ -41,15 +44,7 @@ class PinyinUtils {
   /// 返回一个Map，包含 'tagIndex' (索引栏显示的字符) and 'namePinyin' (用于排序的完整拼音)
   static Map<String, String> getPinyinTags(String str) {
     String pinyin = PinyinUtils.getPinyin(str);
-    String tagIndex = '#';
-
-    if (pinyin.isNotEmpty) {
-      String first = pinyin.substring(0, 1).toUpperCase();
-      if (RegExp('[A-Z]').hasMatch(first)) {
-        tagIndex = first;
-      }
-    }
-
+    final tagIndex = initialFromPinyin(pinyin);
     return {'tagIndex': tagIndex, 'namePinyin': pinyin.toUpperCase()};
   }
 }

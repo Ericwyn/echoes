@@ -7,6 +7,8 @@ import 'package:echoes/features/library/pages/song_list_page.dart';
 import 'package:echoes/features/library/utils/library_sorting.dart';
 import 'package:echoes/providers/api_provider.dart';
 import 'package:echoes/providers/music_provider.dart';
+import 'package:echoes/widgets/cover_art_image.dart';
+import 'package:echoes/widgets/song_list_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +24,49 @@ void main() {
       parseAllSongsSortOption(SongSortOption.updatedDesc.name),
       SongSortOption.updatedDesc,
     );
+  });
+
+  testWidgets('cover window keeps remote artwork off distant cached rows', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final monitor = ConnectivityMonitor(AddressPool(Dio()));
+    addTearDown(monitor.stop);
+    final songs = List.generate(
+      200,
+      (i) => Song(id: '$i', title: 'Song $i', duration: i, coverArt: 'art-$i'),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          connectivityMonitorProvider.overrideWithValue(monitor),
+          allSongsProvider.overrideWith((ref) async => songs),
+          allSongsSortOptionProvider.overrideWith(
+            (ref) => SongSortOption.durationAsc,
+          ),
+        ],
+        child: MaterialApp(theme: AppTheme.light(), home: const SongListPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final rows = find.byType(SongListItem, skipOffstage: false);
+    final mounted = tester.widgetList<SongListItem>(rows).toList();
+    expect(mounted.first.coverArtId, 'art-0');
+    expect(mounted.last.coverArtId, isEmpty);
+    final lastCover = find.descendant(
+      of: rows.last,
+      matching: find.byType(CoverArtImage, skipOffstage: false),
+      skipOffstage: false,
+    );
+    expect(tester.widget<CoverArtImage>(lastCover).coverArtId, isEmpty);
+    final before = mounted[3];
+    await tester.drag(rows.at(3), const Offset(0, -155));
+    await tester.pumpAndSettle();
+    final after = tester
+        .widgetList<SongListItem>(rows)
+        .firstWhere((row) => row.index == 3);
+    expect(after, same(before));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('all-songs sort survives leaving and reopening the page', (

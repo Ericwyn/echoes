@@ -9,7 +9,6 @@ import '../../../data/models/album.dart';
 import '../../../providers/music_provider.dart';
 import '../../../providers/navigation_provider.dart';
 import '../../../utils/az_item.dart';
-import '../../../utils/pinyin_helper.dart';
 import '../../../widgets/visible_remote_retry_scope.dart';
 import '../widgets/album_options_sheet.dart';
 import '../widgets/library_collection_components.dart';
@@ -25,60 +24,48 @@ class AlbumListPage extends ConsumerStatefulWidget {
 
 class _AlbumListPageState extends ConsumerState<AlbumListPage> {
   List<AzItem<List<Album>>> _albumRows = const <AzItem<List<Album>>>[];
-  int _albumsSignature = 0;
+  List<Album>? _sourceAlbums;
+  List<String> _indexTags = const [];
+  final _grouped = <String, List<AzItem<Album>>>{};
   int _cachedItemsPerRow = 0;
 
-  int _buildAlbumsSignature(List<Album> albums) {
-    return Object.hashAll(
-      albums.map(
-        (album) => Object.hash(
-          album.id,
-          album.name,
-          album.artist,
-          album.coverArt,
-          album.starred,
-        ),
-      ),
-    );
-  }
-
-  List<AzItem<List<Album>>> _buildAlbumRows(
-    List<Album> albums,
-    int itemsPerRow,
-  ) {
-    final items = albums
-        .map((album) {
-          return AzItem<Album>(
-            data: album,
-            tag: PinyinUtils.getFirstChar(album.name),
-            namePinyin: PinyinUtils.getPinyin(album.name),
-          );
-        })
-        .toList(growable: false);
-    SuspensionUtil.sortListBySuspensionTag(items);
-
-    final grouped = <String, List<Album>>{};
-    for (final item in items) {
-      grouped.putIfAbsent(item.tag, () => <Album>[]).add(item.data);
+  void _processAlbums(List<Album> albums, int itemsPerRow) {
+    if (!identical(_sourceAlbums, albums)) {
+      final items = albums
+          .map((album) => AzItem.named(album, album.name))
+          .toList(growable: false);
+      SuspensionUtil.sortListBySuspensionTag(items);
+      _grouped.clear();
+      for (final item in items) {
+        _grouped.putIfAbsent(item.tag, () => []).add(item);
+      }
+      _sourceAlbums = albums;
+      _indexTags = _grouped.keys.toList(growable: false);
+    } else if (_cachedItemsPerRow == itemsPerRow) {
+      return;
     }
-
+    // Resizing across a column breakpoint only changes row grouping.
     final rows = <AzItem<List<Album>>>[];
-    for (final entry in grouped.entries) {
+    for (final entry in _grouped.entries) {
       final group = entry.value;
       for (var start = 0; start < group.length; start += itemsPerRow) {
         final end = math.min(start + itemsPerRow, group.length);
-        final albumsInRow = group.sublist(start, end);
+        final albumsInRow = group
+            .getRange(start, end)
+            .map((item) => item.data)
+            .toList(growable: false);
         rows.add(
           AzItem<List<Album>>(
             data: albumsInRow,
             tag: entry.key,
-            namePinyin: PinyinUtils.getPinyin(albumsInRow.first.name),
+            namePinyin: group[start].namePinyin,
           ),
         );
       }
     }
     SuspensionUtil.setShowSuspensionStatus(rows);
-    return rows;
+    _albumRows = rows;
+    _cachedItemsPerRow = itemsPerRow;
   }
 
   @override
@@ -121,14 +108,7 @@ class _AlbumListPageState extends ConsumerState<AlbumListPage> {
               );
             }
 
-            final signature = _buildAlbumsSignature(albums);
-            if (signature != _albumsSignature ||
-                _cachedItemsPerRow != itemsPerRow ||
-                _albumRows.isEmpty) {
-              _albumRows = _buildAlbumRows(albums, itemsPerRow);
-              _albumsSignature = signature;
-              _cachedItemsPerRow = itemsPerRow;
-            }
+            _processAlbums(albums, itemsPerRow);
             final rows = _albumRows;
             return Align(
               alignment: Alignment.topCenter,
@@ -195,7 +175,7 @@ class _AlbumListPageState extends ConsumerState<AlbumListPage> {
                         ],
                       );
                     },
-                    indexBarData: SuspensionUtil.getTagIndexList(rows),
+                    indexBarData: _indexTags,
                     indexBarWidth: 24,
                     indexBarMargin: EdgeInsetsDirectional.only(
                       end: context.echoSpacing.xxs,

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/design/echo_design.dart';
-import '../core/services/cover_alias_store.dart';
 import '../core/services/cover_cache_policy.dart';
 import '../core/utils/cover_ref_security.dart';
 import '../providers/api_provider.dart';
@@ -53,30 +52,19 @@ class _CoverArtImageState extends ConsumerState<CoverArtImage> {
       return _buildPlaceholder(context);
     }
 
-    final aliasStore = ref.watch(coverAliasStoreProvider);
-    return ListenableBuilder(
-      listenable: aliasStore,
-      builder: (context, _) {
-        final selectedReference = _selectReference(aliasStore, raw);
-        return _buildReference(context, selectedReference);
-      },
-    );
-  }
-
-  String _selectReference(CoverAliasStore aliasStore, String raw) {
     final albumId = widget.albumId?.trim() ?? '';
-    if (albumId.isEmpty) return raw;
-
+    if (albumId.isEmpty) return _buildReference(context, raw);
     final libraryId = _resolveLibraryId();
-    final alias = aliasStore.lookup(
-      libraryId,
-      albumId,
-      excludedReferences: _failedReferences,
+    if (libraryId.isEmpty) return _buildReference(context, raw);
+    ref.watch(
+      coverAliasStoreProvider.select(
+        (store) => store.referencesFor(libraryId, albumId),
+      ),
     );
-    if (alias != null && !_failedReferences.contains(alias)) {
-      return alias;
-    }
-    return raw;
+    final alias = ref
+        .read(coverAliasStoreProvider)
+        .lookup(libraryId, albumId, excludedReferences: _failedReferences);
+    return _buildReference(context, alias ?? raw);
   }
 
   String _resolveLibraryId({bool includeActiveLibrary = false}) {
@@ -169,6 +157,17 @@ class _CoverArtImageState extends ConsumerState<CoverArtImage> {
     required String cacheKey,
   }) {
     final loadedLabel = widget.semanticLabel ?? '专辑封面';
+    // Keep the shared URL and disk bucket, but don't decode a 320px image
+    // for every 48dp row. Bound the number of memory-cache variants.
+    final size = widget.size;
+    final pixels = size == null || !size.isFinite || size <= 0
+        ? requestSize
+        : size * MediaQuery.devicePixelRatioOf(context);
+    final decodeSize = pixels <= 96
+        ? 96
+        : pixels <= 192
+        ? 192
+        : requestSize;
     return RepaintBoundary(
       child: CachedNetworkImage(
         imageUrl: imageUrl,
@@ -176,8 +175,8 @@ class _CoverArtImageState extends ConsumerState<CoverArtImage> {
         width: widget.size,
         height: widget.size,
         fit: widget.fit,
-        memCacheWidth: requestSize,
-        memCacheHeight: requestSize,
+        memCacheWidth: decodeSize,
+        memCacheHeight: decodeSize,
         imageBuilder: (context, imageProvider) {
           _scheduleAliasRemember(reference, libraryId);
           return Semantics(
@@ -185,7 +184,13 @@ class _CoverArtImageState extends ConsumerState<CoverArtImage> {
             label: loadedLabel,
             child: ExcludeSemantics(
               child: Image(
-                image: imageProvider,
+                // CachedNetworkImage hands its original provider to this
+                // builder. Reuse the same resize key as the loading layer.
+                image: ResizeImage.resizeIfNeeded(
+                  decodeSize,
+                  decodeSize,
+                  imageProvider,
+                ),
                 width: widget.size,
                 height: widget.size,
                 fit: widget.fit,

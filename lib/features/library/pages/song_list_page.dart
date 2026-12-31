@@ -14,7 +14,6 @@ import '../../../providers/music_provider.dart';
 import '../../../providers/navigation_provider.dart';
 import '../../../providers/player_provider.dart';
 import '../../../utils/az_item.dart';
-import '../../../utils/pinyin_helper.dart';
 import '../utils/library_sorting.dart';
 import '../widgets/library_collection_components.dart';
 import '../../player/widgets/song_options_sheet.dart';
@@ -36,13 +35,11 @@ class _SongListPageState extends ConsumerState<SongListPage> {
   List<AzItem<Song>> _azSongs = [];
   List<Song> _displaySongs = [];
   SongSortOption _sortOption = SongSortOption.alphabeticalAsc;
-  int _songsSignature = 0;
-  List<Song>? _signatureSourceSongs;
-  SongSortOption? _signatureSortOption;
-  int _cachedSongsSignature = 0;
+  List<Song>? _sourceSongs;
+  SongSortOption? _processedSort;
+  List<String> _indexTags = const [];
   late final ItemPositionsListener _itemPositionsListener;
-  int _coverLoadStart = 0;
-  int _coverLoadEnd = -1;
+  final _coverWindow = ValueNotifier<(int, int)>((0, -1));
   bool _sortSelectionChanged = false;
 
   @override
@@ -80,6 +77,7 @@ class _SongListPageState extends ConsumerState<SongListPage> {
     _itemPositionsListener.itemPositions.removeListener(
       _onItemPositionsChanged,
     );
+    _coverWindow.dispose();
     super.dispose();
   }
 
@@ -88,18 +86,14 @@ class _SongListPageState extends ConsumerState<SongListPage> {
     final positions = _itemPositionsListener.itemPositions.value;
     if (positions.isEmpty) return;
 
-    // Only count items that are currently visible in the viewport.
-    final visible = positions
-        .where((p) => p.itemTrailingEdge > 0 && p.itemLeadingEdge < 1)
-        .toList();
-    if (visible.isEmpty) return;
-
-    final minVisibleIndex = visible
-        .map((e) => e.index)
-        .reduce((a, b) => math.min(a, b));
-    final maxVisibleIndex = visible
-        .map((e) => e.index)
-        .reduce((a, b) => math.max(a, b));
+    var minVisibleIndex = _displaySongs.length;
+    var maxVisibleIndex = -1;
+    for (final p in positions) {
+      if (p.itemTrailingEdge <= 0 || p.itemLeadingEdge >= 1) continue;
+      minVisibleIndex = math.min(minVisibleIndex, p.index);
+      maxVisibleIndex = math.max(maxVisibleIndex, p.index);
+    }
+    if (maxVisibleIndex < minVisibleIndex) return;
 
     final visibleCount = maxVisibleIndex - minVisibleIndex + 1;
     // Preload roughly one viewport of covers around the visible range.
@@ -113,65 +107,25 @@ class _SongListPageState extends ConsumerState<SongListPage> {
       maxVisibleIndex + extraAfter,
     );
 
-    if (nextStart == _coverLoadStart && nextEnd == _coverLoadEnd) return;
-
-    setState(() {
-      _coverLoadStart = nextStart;
-      _coverLoadEnd = nextEnd;
-    });
+    _coverWindow.value = (nextStart, nextEnd);
   }
 
-  int _buildSongsSignature(List<Song> songs) {
-    return Object.hash(
-      _sortOption,
-      Object.hashAll(
-        songs.map(
-          (song) => Object.hash(
-            song.id,
-            song.title,
-            song.artist,
-            song.album,
-            song.duration,
-            song.created,
-            song.starred,
-          ),
-        ),
-      ),
-    );
-  }
-
-  int _signatureForSongs(List<Song> songs) {
-    // Cover-window updates rebuild this page while scrolling. allSongsProvider
-    // publishes replacement snapshots, so identity plus sort mode is enough
-    // to reuse the expensive content signature for those local rebuilds.
-    if (identical(_signatureSourceSongs, songs) &&
-        _signatureSortOption == _sortOption) {
-      return _cachedSongsSignature;
-    }
-
-    final signature = _buildSongsSignature(songs);
-    _signatureSourceSongs = songs;
-    _signatureSortOption = _sortOption;
-    _cachedSongsSignature = signature;
-    return signature;
-  }
-
-  void _processSongs(List<Song> songs, int signature) {
+  void _processSongs(List<Song> songs) {
+    // The provider publishes replacement snapshots. A partial metadata hash
+    // would miss e.g. cover-only changes and hold on to stale Song objects.
+    if (identical(songs, _sourceSongs) && _sortOption == _processedSort) return;
     if (_sortOption.usesAlphabeticalIndexBar) {
-      _azSongs = songs.map((song) {
-        final tag = PinyinUtils.getFirstChar(song.title);
-        final pinyin = PinyinUtils.getPinyin(song.title);
-        return AzItem(data: song, tag: tag, namePinyin: pinyin);
-      }).toList();
-
+      _azSongs = songs.map((song) => AzItem.named(song, song.title)).toList();
       SuspensionUtil.sortListBySuspensionTag(_azSongs);
       SuspensionUtil.setShowSuspensionStatus(_azSongs);
+      _indexTags = SuspensionUtil.getTagIndexList(_azSongs);
       _displaySongs = _azSongs.map((item) => item.data).toList();
     } else {
       _displaySongs = sortSongs(songs, _sortOption);
       _azSongs = const [];
     }
-    _songsSignature = signature;
+    _sourceSongs = songs;
+    _processedSort = _sortOption;
   }
 
   Future<void> _showSortSheet() async {
@@ -260,15 +214,7 @@ class _SongListPageState extends ConsumerState<SongListPage> {
               );
             }
 
-            final signature = _signatureForSongs(songs);
-            final processedLength = _sortOption.usesAlphabeticalIndexBar
-                ? _azSongs.length
-                : _displaySongs.length;
-            if (signature != _songsSignature ||
-                processedLength != songs.length) {
-              _processSongs(songs, signature);
-            }
-
+            _processSongs(songs);
             return _buildSongCollection();
           },
           loading: () => const EchoMediaListSkeleton(count: 10),
@@ -303,7 +249,7 @@ class _SongListPageState extends ConsumerState<SongListPage> {
                   ),
                   itemPositionsListener: _itemPositionsListener,
                   itemBuilder: (context, index) => _buildSongListItem(index),
-                  indexBarData: SuspensionUtil.getTagIndexList(_azSongs),
+                  indexBarData: _indexTags,
                   indexBarWidth: 24,
                   indexBarMargin: EdgeInsetsDirectional.only(
                     end: context.echoSpacing.xxs,
@@ -333,21 +279,24 @@ class _SongListPageState extends ConsumerState<SongListPage> {
 
   Widget _buildSongListItem(int index) {
     final song = _displaySongs[index];
-    final shouldLoadCover = index >= _coverLoadStart && index <= _coverLoadEnd;
-
-    return SongListItem(
+    // A new window shouldn't rebuild the scaffold, index or unchanged rows.
+    // Keep the two variants only for the lifetime of this mounted list item.
+    final padding = EdgeInsetsDirectional.fromSTEB(
+      context.echoPageHorizontalPadding,
+      context.echoSpacing.xs,
+      _sortOption.usesAlphabeticalIndexBar
+          ? 44
+          : context.echoPageHorizontalPadding,
+      context.echoSpacing.xs,
+    );
+    Widget row(bool load) => SongListItem(
       song: song,
       index: index,
       variant: SongListItemVariant.standard,
-      coverArtId: shouldLoadCover ? song.coverArt : null,
-      contentPadding: EdgeInsetsDirectional.fromSTEB(
-        context.echoPageHorizontalPadding,
-        context.echoSpacing.xs,
-        _sortOption.usesAlphabeticalIndexBar
-            ? 44
-            : context.echoPageHorizontalPadding,
-        context.echoSpacing.xs,
-      ),
+      // Null means "use song.artworkReference". An empty reference explicitly
+      // requests a placeholder without starting a network load.
+      coverArtId: load ? song.artworkReference : '',
+      contentPadding: padding,
       onTap: () {
         ref
             .read(playbackCommandsProvider)
@@ -355,6 +304,14 @@ class _SongListPageState extends ConsumerState<SongListPage> {
       },
       onLongPress: () {
         showSongOptionsSheet(context: context, song: song);
+      },
+    );
+    Widget? loaded, placeholder;
+    return ValueListenableBuilder<(int, int)>(
+      valueListenable: _coverWindow,
+      builder: (_, range, _) {
+        if (index >= range.$1 && index <= range.$2) return loaded ??= row(true);
+        return placeholder ??= row(false);
       },
     );
   }
