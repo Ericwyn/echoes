@@ -15,6 +15,8 @@ import '../data/models/audio_quality.dart';
 import '../data/models/server_address.dart';
 import '../data/sources/subsonic_api_client.dart';
 import '../data/sources/local_storage.dart';
+import '../data/sources/database/database_provider.dart';
+import 'player/playback_session_store.dart';
 import '../data/repositories/music_repository.dart';
 
 import '../core/network/connectivity_monitor.dart';
@@ -117,7 +119,12 @@ final playerProvider = StateNotifierProvider<PlayerNotifier, PlayerState>((
 ) {
   // 不固定 apiClient/musicRepository 引用，PlayerNotifier 内部通过 ref.read 动态获取
   // 这样既不建立 watch 依赖（不会被重建），又能始终拿到最新的实例
-  return PlayerNotifier(ref);
+  return PlayerNotifier(
+    ref,
+    sessionStore: PlaybackSessionStore(
+      kIsWeb ? null : ref.read(appDatabaseProvider),
+    ),
+  );
 });
 
 /// Stable command surface shared by desktop, mobile and system adapters.
@@ -135,6 +142,7 @@ final playbackSnapshotProvider = Provider<PlaybackSnapshot>((ref) {
 class PlayerNotifier extends StateNotifier<PlayerState>
     implements PlaybackCommands {
   final Ref _ref;
+  final PlaybackSessionStore _sessions;
   final DateTime Function() _clock;
   AudioPlayer? _audioPlayer;
   EchoAudioHandler? _audioHandler;
@@ -276,7 +284,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     bool restoreSession = true,
     DateTime Function()? clock,
     PlaybackWakeGuard? wakeGuard,
-  }) : _wakeGuard = wakeGuard ?? PlaybackWakeGuard(),
+    PlaybackSessionStore? sessionStore,
+  }) : _sessions = sessionStore ?? PlaybackSessionStore(null),
+       _wakeGuard = wakeGuard ?? PlaybackWakeGuard(),
        _clock = clock ?? DateTime.now,
        super(PlayerState()) {
     _favoriteHandler = FavoriteScrobbleHandler(_ref);
@@ -3311,17 +3321,12 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     });
   }
 
-  Map<String, dynamic>? _buildPlaybackSessionPayload() {
-    if (state.playbackQueue.isEmpty) return null;
-
+  Map<String, dynamic> _buildPlaybackCursor() {
     final normalizedPosition = _normalizeSeekPosition(state.position);
     return {
-      'version': 2,
       'mode': playbackMode.name,
       'loopMode': state.loopMode.name,
       'shuffleEnabled': state.shuffleEnabled,
-      'libraryId': _currentPlaybackLibraryId,
-      ...state.playbackQueue.toJson(),
       'positionMs': normalizedPosition.inMilliseconds,
       'isPlaying': state.isPlaying,
       'updatedAt': DateTime.now().millisecondsSinceEpoch,
@@ -3348,13 +3353,11 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     try {
       while (_playbackSessionPersistDirty && mounted) {
         _playbackSessionPersistDirty = false;
-        final payload = _buildPlaybackSessionPayload();
-        final libraryId = _currentPlaybackLibraryId;
-        if (payload == null) {
-          await LocalStorage.clearPlaybackSession(libraryId: libraryId);
-        } else {
-          await LocalStorage.savePlaybackSession(payload, libraryId: libraryId);
-        }
+        await _sessions.save(
+          _currentPlaybackLibraryId,
+          state.playbackQueue,
+          _buildPlaybackCursor(),
+        );
       }
       if (watch.elapsedMilliseconds > 200) {
         Logger.infoWithTag(
@@ -3385,30 +3388,32 @@ class PlayerNotifier extends StateNotifier<PlayerState>
     try {
       await _ref.read(authStateProvider.notifier).initialized;
       final activeLibraryId = _readActiveLibraryId();
-      var session = await LocalStorage.getPlaybackSession(
-        libraryId: activeLibraryId,
-      );
-      if (session == null) return;
+      final saved = await _sessions.read(activeLibraryId);
+      if (saved == null ||
+          !mounted ||
+          activeLibraryId != _readActiveLibraryId()) {
+        return;
+      }
+      var session = saved.fields;
       _currentPlaybackLibraryId = _storedPlaybackLibraryId(session);
 
       final version = _parseStoredInt(session['version']) ?? 1;
       if (version >= 2) {
-        final restoredQueue = PlaybackQueueState.fromJson(session);
+        final restoredQueue =
+            saved.queue ?? PlaybackQueueState.fromJson(session);
         if (restoredQueue == null) {
           final legacySession = await LocalStorage.getLegacyPlaybackSession(
             libraryId: _currentPlaybackLibraryId,
           );
           if (legacySession == null) {
-            await LocalStorage.clearPlaybackSession(
-              libraryId: _currentPlaybackLibraryId,
-            );
+            await _sessions.clear(_currentPlaybackLibraryId);
             return;
           }
           session = legacySession;
           _currentPlaybackLibraryId =
               _storedPlaybackLibraryId(session) ?? _readActiveLibraryId();
         } else {
-          final sessionPayload = session!;
+          final sessionPayload = session;
           final restoredMode = PlaybackMode.values.firstWhere(
             (mode) => mode.name == sessionPayload['mode']?.toString(),
             orElse: () => PlaybackMode.repeatAll,
@@ -3468,9 +3473,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
 
       final queue = _parsePlaybackSessionQueue(session['queue']);
       if (queue.isEmpty) {
-        await LocalStorage.clearPlaybackSession(
-          libraryId: _currentPlaybackLibraryId,
-        );
+        await _sessions.clear(_currentPlaybackLibraryId);
         return;
       }
 
@@ -3512,10 +3515,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
       );
     } finally {
       _isRestoringPlaybackSession = false;
-    }
-
-    if (restored) {
-      _schedulePersistPlaybackSession(immediate: true);
+      // The v2 restore path returns early. Flush here so it also migrates
+      // existing snapshots and records the safe paused state.
+      if (restored && mounted) _schedulePersistPlaybackSession(immediate: true);
     }
   }
 

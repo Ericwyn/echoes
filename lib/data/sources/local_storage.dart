@@ -236,13 +236,32 @@ class LocalStorage {
       if (normalizedLibraryId != null) 'libraryId': normalizedLibraryId,
     };
     final key = _playbackSessionKeyForLibrary(normalizedLibraryId);
-    await prefs.setString(key, jsonEncode(payload));
+    if (!await prefs.setString(key, jsonEncode(payload))) {
+      throw StateError('Could not persist playback queue');
+    }
     if (normalizedLibraryId == null) {
       await prefs.remove(_keyPlaybackSession);
     } else {
       await _removeLegacyPlaybackSessionsOwnedBy(prefs, normalizedLibraryId);
     }
     Logger.debugWithTag(_logTag, 'playback session saved');
+  }
+
+  static Future<void> savePlaybackCursor(
+    String libraryId,
+    String generation,
+    Map<String, dynamic> cursor,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _playbackSessionKeyForLibrary(
+      _normalizePlaybackLibraryId(libraryId),
+    );
+    if (!await prefs.setString(
+      '${key}_cursor',
+      jsonEncode({...cursor, 'generation': generation}),
+    )) {
+      throw StateError('Could not persist playback cursor');
+    }
   }
 
   /// 读取播放会话
@@ -274,6 +293,15 @@ class LocalStorage {
         continue;
       }
 
+      final cursor = prefs.getString('${key}_cursor');
+      if (cursor != null && decoded['generation'] is String) {
+        final delta = _decodePlaybackSession(cursor);
+        if (delta != null &&
+            delta['generation'] == decoded['generation'] &&
+            delta['libraryId'] == decoded['libraryId']) {
+          decoded.addAll(delta);
+        }
+      }
       final storedLibraryId = _normalizePlaybackLibraryId(
         decoded['libraryId']?.toString(),
       );
@@ -345,11 +373,13 @@ class LocalStorage {
   static Future<void> clearPlaybackSession({String? libraryId}) async {
     final prefs = await SharedPreferences.getInstance();
     final normalizedLibraryId = _normalizePlaybackLibraryId(libraryId);
+    final key = _playbackSessionKeyForLibrary(normalizedLibraryId);
+    if (prefs.containsKey('${key}_cursor')) await prefs.remove('${key}_cursor');
     if (normalizedLibraryId == null) {
       await prefs.remove(_keyPlaybackSessionV2);
       await prefs.remove(_keyPlaybackSession);
     } else {
-      await prefs.remove(_playbackSessionKeyForLibrary(normalizedLibraryId));
+      if (prefs.containsKey(key)) await prefs.remove(key);
       await _removeLegacyPlaybackSessionsOwnedBy(prefs, normalizedLibraryId);
     }
     Logger.debugWithTag(_logTag, 'playback session cleared');
@@ -385,6 +415,9 @@ class LocalStorage {
       );
       if (storedLibraryId == null || storedLibraryId == libraryId) {
         await prefs.remove(key);
+        if (prefs.containsKey('${key}_cursor')) {
+          await prefs.remove('${key}_cursor');
+        }
       }
     }
   }

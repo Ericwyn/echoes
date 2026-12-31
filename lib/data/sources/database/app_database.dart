@@ -24,14 +24,16 @@ part 'app_database.g.dart';
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(openConnection());
+  AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
       await m.createAll();
+      await _createPlaybackAndIndexTables();
       await _insertDefaultProviderConfigs();
     },
     onUpgrade: (m, from, to) async {
@@ -63,8 +65,38 @@ class AppDatabase extends _$AppDatabase {
           // Column may already exist
         }
       }
+      if (from < 5) await _createPlaybackAndIndexTables();
     },
   );
+
+  // Private SQL tables: no generated DAOs or changes to the existing models.
+  Future<void> _createPlaybackAndIndexTables() async {
+    for (final table in ['playback_queues', 'playback_cursors']) {
+      await customStatement('''
+        CREATE TABLE IF NOT EXISTS $table (
+          library_id TEXT PRIMARY KEY NOT NULL,
+          generation TEXT NOT NULL,
+          payload TEXT NOT NULL
+        )
+      ''');
+    }
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS library_indexes (
+        library_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (library_id, kind)
+      )
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS clear_library_playback_and_indexes
+      AFTER DELETE ON music_libraries BEGIN
+        DELETE FROM playback_cursors WHERE library_id = OLD.id;
+        DELETE FROM playback_queues WHERE library_id = OLD.id;
+        DELETE FROM library_indexes WHERE library_id = OLD.id;
+      END
+    ''');
+  }
 
   Future<void> _insertDefaultProviderConfigs() async {
     final lyricsDefaults = [
