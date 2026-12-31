@@ -10,6 +10,7 @@ import '../../../core/design/echo_design.dart';
 import '../../../core/utils/logger.dart';
 import '../../../data/models/song.dart';
 import '../../../data/sources/local_storage.dart';
+import '../../../providers/library_index_provider.dart';
 import '../../../providers/music_provider.dart';
 import '../../../providers/navigation_provider.dart';
 import '../../../providers/player_provider.dart';
@@ -110,18 +111,22 @@ class _SongListPageState extends ConsumerState<SongListPage> {
     _coverWindow.value = (nextStart, nextEnd);
   }
 
-  void _processSongs(List<Song> songs) {
+  void _processSongs(List<Song> songs, LibraryIndex? index, List<int>? order) {
     // The provider publishes replacement snapshots. A partial metadata hash
     // would miss e.g. cover-only changes and hold on to stale Song objects.
     if (identical(songs, _sourceSongs) && _sortOption == _processedSort) return;
     if (_sortOption.usesAlphabeticalIndexBar) {
-      _azSongs = songs.map((song) => AzItem.named(song, song.title)).toList();
-      SuspensionUtil.sortListBySuspensionTag(_azSongs);
+      _azSongs =
+          index?.items(songs) ??
+          songs.map((song) => AzItem.named(song, song.title)).toList();
+      if (index == null) SuspensionUtil.sortListBySuspensionTag(_azSongs);
       SuspensionUtil.setShowSuspensionStatus(_azSongs);
       _indexTags = SuspensionUtil.getTagIndexList(_azSongs);
       _displaySongs = _azSongs.map((item) => item.data).toList();
     } else {
-      _displaySongs = sortSongs(songs, _sortOption);
+      _displaySongs = order == null
+          ? sortSongs(songs, _sortOption)
+          : [for (final i in order) songs[i]];
       _azSongs = const [];
     }
     _sourceSongs = songs;
@@ -214,7 +219,30 @@ class _SongListPageState extends ConsumerState<SongListPage> {
               );
             }
 
-            _processSongs(songs);
+            LibraryIndex? index;
+            List<int>? order;
+            if (songs.length >= libraryWorkerThreshold) {
+              if (_sortOption.usesAlphabeticalIndexBar) {
+                final result = ref.watch(catalogIndexProvider(songs));
+                if (result.isLoading) {
+                  return const EchoMediaListSkeleton(count: 10);
+                }
+                index = result.valueOrNull;
+              } else {
+                final result = ref.watch(
+                  songOrderProvider((
+                    songs: songs,
+                    sort: _sortOption,
+                    stable: false,
+                  )),
+                );
+                if (result.isLoading) {
+                  return const EchoMediaListSkeleton(count: 10);
+                }
+                order = result.valueOrNull;
+              }
+            }
+            _processSongs(songs, index, order);
             return _buildSongCollection();
           },
           loading: () => const EchoMediaListSkeleton(count: 10),

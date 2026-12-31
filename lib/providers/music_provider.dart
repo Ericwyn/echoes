@@ -9,6 +9,7 @@ import 'package:echoes/providers/library_provider.dart';
 
 import 'api_provider.dart';
 import 'metadata_cache_provider.dart';
+import 'library_index_provider.dart';
 
 const _musicLogTag = 'MUSIC';
 
@@ -179,12 +180,16 @@ final allAlbumsProvider = FutureProvider.autoDispose<List<Album>>((ref) async {
   final libraryId = ref.watch(activeLibraryProvider)?.id;
   if (repository == null || libraryId == null || libraryId.isEmpty) return [];
 
+  final indexes = ref.read(libraryIndexStoreProvider);
   return _fetchWithCacheFallback(
     ref: ref,
     label: 'allAlbums',
     fetch: () =>
         repository.getAlbumList(type: 'alphabeticalByName', size: 2000),
-    cacheWrite: (albums) => cache.cacheAllAlbums(libraryId, albums),
+    cacheWrite: (albums) {
+      indexes.warm(libraryId, albums);
+      return cache.cacheAllAlbums(libraryId, albums);
+    },
     cacheRead: () => cache.getAllAlbums(libraryId),
     failedProvider: allAlbumsLoadFailedProvider,
     errorMessage: '网络异常，专辑加载失败',
@@ -223,11 +228,15 @@ final allSongsProvider = FutureProvider.autoDispose<List<Song>>((ref) async {
   final libraryId = ref.watch(activeLibraryProvider)?.id;
   if (repository == null || libraryId == null || libraryId.isEmpty) return [];
 
+  final indexes = ref.read(libraryIndexStoreProvider);
   return _fetchWithCacheFallback(
     ref: ref,
     label: 'allSongs',
     fetch: () => repository.getAllSongs(),
-    cacheWrite: (songs) => cache.cacheAllSongs(libraryId, songs),
+    cacheWrite: (songs) {
+      indexes.warm(libraryId, songs);
+      return cache.cacheAllSongs(libraryId, songs);
+    },
     cacheRead: () => cache.getAllSongs(libraryId),
     failedProvider: allSongsLoadFailedProvider,
     errorMessage: '网络异常，歌曲加载失败',
@@ -244,11 +253,15 @@ final allArtistsProvider = FutureProvider.autoDispose<List<Artist>>((
   final libraryId = ref.watch(activeLibraryProvider)?.id;
   if (repository == null || libraryId == null || libraryId.isEmpty) return [];
 
+  final indexes = ref.read(libraryIndexStoreProvider);
   return _fetchWithCacheFallback(
     ref: ref,
     label: 'allArtists',
     fetch: () => repository.getArtists(),
-    cacheWrite: (artists) => cache.cacheAllArtists(libraryId, artists),
+    cacheWrite: (artists) {
+      indexes.warm(libraryId, artists);
+      return cache.cacheAllArtists(libraryId, artists);
+    },
     cacheRead: () => cache.getAllArtists(libraryId),
     failedProvider: allArtistsLoadFailedProvider,
     errorMessage: '网络异常，歌手列表加载失败',

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/design/echo_design.dart';
 import '../../../data/models/artist.dart';
+import '../../../providers/library_index_provider.dart';
 import '../../../providers/music_provider.dart';
 import '../../../providers/navigation_provider.dart';
 import '../../../utils/az_item.dart';
@@ -24,12 +25,14 @@ class _ArtistListPageState extends ConsumerState<ArtistListPage> {
   List<Artist>? _sourceArtists;
   List<String> _indexTags = const [];
 
-  void _processArtists(List<Artist> artists) {
+  void _processArtists(List<Artist> artists, LibraryIndex? index) {
     if (identical(_sourceArtists, artists)) return;
-    final items = artists
-        .map((artist) => AzItem.named(artist, artist.name))
-        .toList(growable: false);
-    SuspensionUtil.sortListBySuspensionTag(items);
+    final items =
+        index?.items(artists) ??
+        artists
+            .map((artist) => AzItem.named(artist, artist.name))
+            .toList(growable: false);
+    if (index == null) SuspensionUtil.sortListBySuspensionTag(items);
     SuspensionUtil.setShowSuspensionStatus(items);
     _azArtists = items;
     _indexTags = SuspensionUtil.getTagIndexList(items);
@@ -71,7 +74,13 @@ class _ArtistListPageState extends ConsumerState<ArtistListPage> {
               );
             }
 
-            _processArtists(artists);
+            final index = artists.length >= libraryWorkerThreshold
+                ? ref.watch(catalogIndexProvider(artists))
+                : null;
+            if (index?.isLoading == true) {
+              return const EchoMediaListSkeleton(circle: true);
+            }
+            _processArtists(artists, index?.valueOrNull);
 
             return Align(
               alignment: Alignment.topCenter,

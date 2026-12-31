@@ -73,8 +73,11 @@ List<Song> sortSongs(List<Song> songs, SongSortOption option) {
 
 /// Scope keys to one sort, not the lifetime of the library. Duration and date
 /// sorts only need a pinyin key for songs with equal primary values.
-Comparator<Song> songComparator(SongSortOption option) {
-  final keys = _SortKeys();
+Comparator<Song> songComparator(
+  SongSortOption option, {
+  Map<String, String>? cachedPinyin,
+}) {
+  final keys = _SortKeys(cachedPinyin);
   return (left, right) {
     int byName() => keys.song(left, right);
     switch (option) {
@@ -212,7 +215,8 @@ List<Playlist> sortPlaylists(
 }
 
 class _SortKeys {
-  final _pinyin = <String, String>{};
+  _SortKeys([Map<String, String>? keys]) : _pinyin = keys ?? {};
+  final Map<String, String> _pinyin;
   String _key(String value) => _pinyin.putIfAbsent(
     value,
     () => PinyinUtils.getPinyin(value).toLowerCase(),

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/design/echo_design.dart';
 import '../../../data/models/album.dart';
+import '../../../providers/library_index_provider.dart';
 import '../../../providers/music_provider.dart';
 import '../../../providers/navigation_provider.dart';
 import '../../../utils/az_item.dart';
@@ -29,12 +30,18 @@ class _AlbumListPageState extends ConsumerState<AlbumListPage> {
   final _grouped = <String, List<AzItem<Album>>>{};
   int _cachedItemsPerRow = 0;
 
-  void _processAlbums(List<Album> albums, int itemsPerRow) {
+  void _processAlbums(
+    List<Album> albums,
+    int itemsPerRow,
+    LibraryIndex? index,
+  ) {
     if (!identical(_sourceAlbums, albums)) {
-      final items = albums
-          .map((album) => AzItem.named(album, album.name))
-          .toList(growable: false);
-      SuspensionUtil.sortListBySuspensionTag(items);
+      final items =
+          index?.items(albums) ??
+          albums
+              .map((album) => AzItem.named(album, album.name))
+              .toList(growable: false);
+      if (index == null) SuspensionUtil.sortListBySuspensionTag(items);
       _grouped.clear();
       for (final item in items) {
         _grouped.putIfAbsent(item.tag, () => []).add(item);
@@ -108,7 +115,11 @@ class _AlbumListPageState extends ConsumerState<AlbumListPage> {
               );
             }
 
-            _processAlbums(albums, itemsPerRow);
+            final index = albums.length >= libraryWorkerThreshold
+                ? ref.watch(catalogIndexProvider(albums))
+                : null;
+            if (index?.isLoading == true) return const EchoAlbumGridSkeleton();
+            _processAlbums(albums, itemsPerRow, index?.valueOrNull);
             final rows = _albumRows;
             return Align(
               alignment: Alignment.topCenter,

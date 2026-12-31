@@ -8,6 +8,7 @@ import '../../../core/utils/toast_notifier.dart';
 import '../../../data/models/playlist.dart';
 import '../../../data/models/song.dart';
 import '../../../data/sources/subsonic_api_client.dart';
+import '../../../providers/library_index_provider.dart';
 import '../../../providers/api_provider.dart';
 import '../../../providers/auth_provider.dart';
 import '../../../providers/download_provider.dart';
@@ -43,11 +44,16 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
   late List<_PlaylistSongEntry> _entries;
   late List<Song> _sortedSongs;
 
-  void _prepareRows(List<Song> source) {
+  void _prepareRows(List<Song> source, [List<int>? order]) {
     if (identical(source, _sourceSongs) && _processedSort == _sortOption) {
       return;
     }
-    _entries = _sortPlaylistEntries(source, _sortOption);
+    _entries = order == null
+        ? _sortPlaylistEntries(source, _sortOption)
+        : [
+            for (final i in order)
+              _PlaylistSongEntry(song: source[i], originalIndex: i),
+          ];
     _sortedSongs = _entries.map((entry) => entry.song).toList(growable: false);
     _sourceSongs = source;
     _processedSort = _sortOption;
@@ -101,6 +107,15 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
       playlistDetailLoadFailedProvider(widget.playlistId),
     );
     final currentPlaylist = playlistAsync.valueOrNull;
+    final rows = currentPlaylist?.songs;
+    final order =
+        rows != null &&
+            rows.length >= libraryWorkerThreshold &&
+            _sortOption != SongSortOption.defaultOrder
+        ? ref.watch(
+            songOrderProvider((songs: rows, sort: _sortOption, stable: true)),
+          )
+        : null;
     _scheduleSelectionResetIfStale(currentPlaylist);
     final hasActiveLibrary = ref.watch(
       authStateProvider.select((state) {
@@ -160,7 +175,10 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
               EchoIconButton(
                 icon: AppIcons.more,
                 label: '歌单操作',
-                onPressed: currentPlaylist == null || _isRemovingSongs
+                onPressed:
+                    currentPlaylist == null ||
+                        _isRemovingSongs ||
+                        order?.isLoading == true
                     ? null
                     : () => _showPlaylistActions(
                         currentPlaylist,
@@ -211,7 +229,13 @@ class _PlaylistDetailPageState extends ConsumerState<PlaylistDetailPage> {
                       );
               }
 
-              _prepareRows(playlist.songs ?? const <Song>[]);
+              if (order?.isLoading == true) {
+                return const MediaDetailLoadingView();
+              }
+              _prepareRows(
+                playlist.songs ?? const <Song>[],
+                order?.valueOrNull,
+              );
               final entries = _entries;
               final songs = _sortedSongs;
               return Align(
