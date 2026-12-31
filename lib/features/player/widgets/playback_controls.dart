@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/design/echo_design.dart';
 import '../../../providers/player_provider.dart';
+import 'playback_progress.dart';
 import 'player_scrubber.dart';
 
 /// Buffered playback progress with a 48dp interaction target.
@@ -93,15 +94,15 @@ class _ProgressBarState extends ConsumerState<ProgressBar>
         if (previous != next) _cancelSeekSession();
       },
     );
-    final state = ref.watch(
-      playerProvider.select(
-        (state) => (
-          songId: state.currentSong?.id,
-          position: state.position,
-          duration: state.duration,
-          buffered: state.bufferedPosition,
-          isLoading: state.isLoading,
-        ),
+    final state = watchPlaybackProgress(
+      context,
+      ref,
+      (state) => (
+        songId: state.currentSong?.id,
+        position: state.position,
+        duration: state.duration,
+        buffered: state.bufferedPosition,
+        isLoading: state.isLoading,
       ),
     );
     final isLoading = state.isLoading;

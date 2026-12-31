@@ -56,6 +56,19 @@ class PlaybackQueueState {
     assert(_isValid(entries, baseOrder, playOrder, currentEntryId));
   }
 
+  // Moving the cursor changes neither the immutable collections nor their
+  // derived song list. Don't copy the queue or retain the previous state.
+  PlaybackQueueState._selected(
+    PlaybackQueueState source,
+    this.currentEntryId, [
+    int? index,
+  ]) : entries = source.entries,
+       baseOrder = source.baseOrder,
+       playOrder = source.playOrder,
+       revision = source.revision,
+       _songs = source._songs,
+       _currentIndex = index;
+
   factory PlaybackQueueState.empty() => PlaybackQueueState._(
     entries: const <String, QueueEntry>{},
     baseOrder: const <String>[],
@@ -98,9 +111,7 @@ class PlaybackQueueState {
   final List<String> playOrder;
   final String? currentEntryId;
   final int revision;
-  late final List<Song> _songs = List<Song>.unmodifiable(
-    playOrder.map((id) => entries[id]!.song),
-  );
+  List<Song>? _songs;
 
   bool get isEmpty => playOrder.isEmpty;
   int get length => playOrder.length;
@@ -108,14 +119,16 @@ class PlaybackQueueState {
   /// Memoized because the state is immutable and long queues make the
   /// `indexOf` scan a hot path: list builders read [currentIndex] for every
   /// visible row on every frame, turning an O(n) lookup into O(n²) work.
-  late final int _currentIndex = currentEntryId == null
+  int? _currentIndex;
+  int get currentIndex => _currentIndex ??= currentEntryId == null
       ? -1
       : playOrder.indexOf(currentEntryId!);
-  int get currentIndex => _currentIndex;
   QueueEntry? get currentEntry =>
       currentEntryId == null ? null : entries[currentEntryId!];
   Song? get currentSong => currentEntry?.song;
-  List<Song> get songs => _songs;
+  List<Song> get songs => _songs ??= List<Song>.unmodifiable(
+    playOrder.map((id) => entries[id]!.song),
+  );
   List<String> get entryIds => playOrder;
 
   QueueEntry entryAt(int index) => entries[playOrder[index]]!;
@@ -127,7 +140,11 @@ class PlaybackQueueState {
         ? playOrder[index]
         : null;
     if (nextId == currentEntryId) return this;
-    return _copy(currentEntryId: nextId);
+    return PlaybackQueueState._selected(
+      this,
+      nextId,
+      nextId == null ? -1 : index,
+    );
   }
 
   PlaybackQueueState selectEntry(String? entryId) {
@@ -135,7 +152,7 @@ class PlaybackQueueState {
         ? entryId
         : null;
     if (nextId == currentEntryId) return this;
-    return _copy(currentEntryId: nextId);
+    return PlaybackQueueState._selected(this, nextId);
   }
 
   PlaybackQueueState updateEntrySong(String entryId, Song song) {
@@ -326,19 +343,17 @@ class PlaybackQueueState {
     if (decodedEntries.isEmpty) return null;
 
     List<String> repairOrder(Object? value) {
-      final result = <String>[];
+      // A Dart set preserves insertion order; avoid a linear contains scan
+      // for every item in each of the two persisted orders.
+      final result = <String>{};
       if (value is List) {
         for (final item in value) {
           final id = item.toString();
-          if (decodedEntries.containsKey(id) && !result.contains(id)) {
-            result.add(id);
-          }
+          if (decodedEntries.containsKey(id)) result.add(id);
         }
       }
-      for (final id in decodedEntries.keys) {
-        if (!result.contains(id)) result.add(id);
-      }
-      return result;
+      result.addAll(decodedEntries.keys);
+      return result.toList(growable: false);
     }
 
     final base = repairOrder(raw['baseOrder']);

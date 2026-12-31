@@ -598,8 +598,8 @@ class _DesktopQueuePanelState extends ConsumerState<_DesktopQueuePanel> {
               Expanded(
                 child: Text(
                   currentIndex < 0
-                      ? '队列 · ${playerState.queue.length} 首'
-                      : '队列 · ${playerState.queue.length} 首 · 当前第 ${currentIndex + 1} 首',
+                      ? '队列 · ${playerState.playbackQueue.length} 首'
+                      : '队列 · ${playerState.playbackQueue.length} 首 · 当前第 ${currentIndex + 1} 首',
                   style: context.echoTypography.metadata.copyWith(
                     color: context.echoColors.muted,
                   ),
@@ -613,7 +613,7 @@ class _DesktopQueuePanelState extends ConsumerState<_DesktopQueuePanel> {
                 label: const Text('定位当前'),
               ),
               TextButton.icon(
-                onPressed: playerState.queue.isEmpty
+                onPressed: playerState.playbackQueue.isEmpty
                     ? null
                     : () => unawaited(commands.clearQueue()),
                 icon: const Icon(AppIcons.clearAll, size: 18),
@@ -623,7 +623,7 @@ class _DesktopQueuePanelState extends ConsumerState<_DesktopQueuePanel> {
           ),
         ),
         Expanded(
-          child: playerState.queue.isEmpty
+          child: playerState.playbackQueue.isEmpty
               ? const EchoEmptyState(
                   title: '队列为空',
                   description: '从曲库选择歌曲后，接下来的曲目会显示在这里。',

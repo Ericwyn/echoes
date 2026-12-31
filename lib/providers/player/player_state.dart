@@ -157,7 +157,9 @@ class PlayerState {
   }
 
   bool get _hasValidCurrent =>
-      currentSong != null && currentIndex >= 0 && currentIndex < queue.length;
+      currentSong != null &&
+      currentIndex >= 0 &&
+      currentIndex < playbackQueue.length;
 
   /// Loading is independent of the native play/pause flag: a seek may pause
   /// the engine while replacing its source, or keep playing while buffering.
@@ -170,7 +172,7 @@ class PlayerState {
 
   bool get hasNext {
     if (!_hasValidCurrent) return false;
-    return loopMode != LoopMode.off || currentIndex < queue.length - 1;
+    return loopMode != LoopMode.off || currentIndex < playbackQueue.length - 1;
   }
 
   bool get hasPrevious {

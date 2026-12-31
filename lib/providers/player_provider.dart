@@ -319,15 +319,14 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   set state(PlayerState value) {
     final previous = super.state;
     super.state = value;
-    if (previous.queue.length != value.queue.length &&
+    if (previous.playbackQueue.length != value.playbackQueue.length &&
         previous.currentSong?.id == value.currentSong?.id &&
         _replacingSourceGeneration == null) {
       unawaited(_syncNativeLoopMode());
     }
     _schedulePersistPlaybackSession(
       immediate:
-          !identical(previous.queue, value.queue) ||
-          previous.currentIndex != value.currentIndex ||
+          !identical(previous.playbackQueue, value.playbackQueue) ||
           previous.isPlaying != value.isPlaying,
     );
   }
@@ -486,6 +485,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           return;
         }
 
+        if (state.position == logicalPosition) return;
         state = state.copyWith(position: logicalPosition);
       }),
     );
@@ -505,9 +505,9 @@ class PlayerNotifier extends StateNotifier<PlayerState>
           }
           // 当使用 LockCachingAudioSource 时,由 downloadProgressStream 更新 bufferedPosition
           // 避免播放器解码缓冲区（seek 后会重置）覆盖实际下载进度
-          state = state.copyWith(
-            bufferedPosition: _logicalPlayerPosition(buffered),
-          );
+          final logicalBuffered = _logicalPlayerPosition(buffered);
+          if (state.bufferedPosition == logicalBuffered) return;
+          state = state.copyWith(bufferedPosition: logicalBuffered);
         }
       }),
     );
@@ -3312,7 +3312,7 @@ class PlayerNotifier extends StateNotifier<PlayerState>
   }
 
   Map<String, dynamic>? _buildPlaybackSessionPayload() {
-    if (state.queue.isEmpty) return null;
+    if (state.playbackQueue.isEmpty) return null;
 
     final normalizedPosition = _normalizeSeekPosition(state.position);
     return {

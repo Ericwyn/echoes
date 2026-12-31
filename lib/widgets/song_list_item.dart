@@ -15,6 +15,7 @@ class EchoSongRow extends StatelessWidget {
     this.index = 0,
     this.variant = EchoSongRowVariant.standard,
     this.showAlbumMetadata = false,
+    this.compact = false,
     this.rank,
     this.coverArtId,
     this.contentPadding = const EdgeInsets.symmetric(
@@ -51,6 +52,7 @@ class EchoSongRow extends StatelessWidget {
   final int index;
   final EchoSongRowVariant variant;
   final bool showAlbumMetadata;
+  final bool compact;
   final int? rank;
   final String? coverArtId;
   final EdgeInsetsGeometry contentPadding;
@@ -104,6 +106,14 @@ class EchoSongRow extends StatelessWidget {
         _buildLeading(context),
         SizedBox(width: context.echoSpacing.sm),
         Expanded(child: _buildDetails(context, artistText)),
+        if (compact) ...[
+          if (_favorite)
+            Icon(AppIcons.heart, size: 14, color: context.echoColors.muted),
+          if (isDownloaded)
+            Icon(AppIcons.download, size: 14, color: context.echoColors.muted),
+          if (_preview)
+            Icon(AppIcons.cloud, size: 14, color: context.echoColors.muted),
+        ],
       ],
     );
     final hasMainAction =
@@ -186,6 +196,7 @@ class EchoSongRow extends StatelessWidget {
 
   Widget _buildDetails(BuildContext context, String artistText) {
     final showFullText = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    final maxLines = compact ? 1 : (showFullText ? null : 2);
     final dimmedTextColor = isDimmed && !isCurrent
         ? EchoColors.ensureColorContrast(
             Color.lerp(
@@ -197,13 +208,16 @@ class EchoSongRow extends StatelessWidget {
             minimumRatio: 3.5,
           )
         : null;
-    final statusMarkers = <Widget>[
-      if (_favorite)
-        const _SongStatusMarker(icon: AppIcons.heart, label: '已收藏'),
-      if (isDownloaded)
-        const _SongStatusMarker(icon: AppIcons.download, label: '已下载'),
-      if (_preview) const _SongStatusMarker(icon: AppIcons.cloud, label: '试听'),
-    ];
+    final statusMarkers = compact
+        ? const <Widget>[]
+        : <Widget>[
+            if (_favorite)
+              const _SongStatusMarker(icon: AppIcons.heart, label: '已收藏'),
+            if (isDownloaded)
+              const _SongStatusMarker(icon: AppIcons.download, label: '已下载'),
+            if (_preview)
+              const _SongStatusMarker(icon: AppIcons.cloud, label: '试听'),
+          ];
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -211,7 +225,7 @@ class EchoSongRow extends StatelessWidget {
       children: <Widget>[
         Text(
           song.title,
-          maxLines: showFullText ? null : 2,
+          maxLines: maxLines,
           overflow: showFullText ? TextOverflow.visible : TextOverflow.ellipsis,
           style: context.echoTypography.title.copyWith(
             color: isCurrent
@@ -233,7 +247,7 @@ class EchoSongRow extends StatelessWidget {
               : context.echoTypography.metadata.copyWith(
                   color: dimmedTextColor,
                 ),
-          maxLines: showFullText ? null : 2,
+          maxLines: maxLines,
         ),
         if (statusMarkers.isNotEmpty) ...<Widget>[
           SizedBox(height: context.echoSpacing.xxs),
@@ -261,6 +275,7 @@ class EchoSongRow extends StatelessWidget {
                 coverArtId: coverArtId ?? song.artworkReference,
                 albumId: song.albumId,
                 semanticLabel: '${song.title} 封面',
+                size: _coverSize,
                 requestSize: 192,
                 borderRadius: context.echoRadii.detail,
               ),

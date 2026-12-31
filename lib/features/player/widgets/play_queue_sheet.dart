@@ -143,7 +143,7 @@ class PlayQueueSheetView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final queue = playerState.queue;
+    final queue = playerState.playbackQueue;
     final currentIndex = playerState.currentIndex;
     final topRadius = BorderRadius.only(
       topLeft: context.echoRadii.scene.topLeft,
@@ -397,13 +397,33 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
     final activeEntries = state.playbackQueue.entries;
     _entryKeys.removeWhere((id, _) => !activeEntries.containsKey(id));
     _scheduleEntryKeyCleanup();
-    _scheduleInitialPosition(context);
+    // A variable-extent sliver must lay out every intervening row on a far
+    // jump. Use a predictable two-line layout for large queues, retaining
+    // wrapping for larger accessibility text and ordinary short queues.
+    final scaler = MediaQuery.textScalerOf(context);
+    final compact = state.playbackQueue.length >= 100 && scaler.scale(1) <= 1.3;
+    final spacing = context.echoSpacing;
+    double lineHeight(TextStyle style) =>
+        (scaler.scale(style.fontSize!) * style.height!).ceilToDouble();
+    final typography = context.echoTypography;
+    final extent = compact
+        ? max(
+                48.0,
+                lineHeight(typography.title) +
+                    lineHeight(typography.metadata) +
+                    spacing.xxs,
+              ) +
+              2 * spacing.xs +
+              3 * spacing.xxs
+        : null;
+    _scheduleInitialPosition(context, extent);
 
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: (node, event) => _handleKeyEvent(event),
       child: ReorderableListView.builder(
         scrollController: widget.scrollController,
+        itemExtent: extent,
         buildDefaultDragHandles: false,
         proxyDecorator: (child, index, animation) {
           return AnimatedBuilder(
@@ -433,7 +453,7 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
           );
         },
         padding: EdgeInsets.symmetric(vertical: context.echoSpacing.xs),
-        itemCount: state.queue.length,
+        itemCount: state.playbackQueue.length,
         onReorderStart: (_) {
           _dragRevision = widget.playerState.playbackQueue.revision;
           _dragShuffleEnabled = widget.playerState.shuffleEnabled;
@@ -457,15 +477,20 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
           widget.onReorder?.call(oldIndex, newIndex);
         },
         itemBuilder: (context, index) {
-          final song = state.queue[index];
+          final song = state.playbackQueue.songAt(index);
           final entryId = state.queueEntryIds[index];
-          final previousAnchor = _entryKeys[entryId];
-          final rowKey = previousAnchor?.key ?? GlobalKey();
-          _entryKeys[entryId] = _QueueEntryAnchor(
-            key: rowKey,
-            index: index,
-            queueRevision: state.playbackQueue.revision,
-          );
+          final Key rowKey;
+          if (compact) {
+            rowKey = ValueKey(entryId);
+          } else {
+            final key = _entryKeys[entryId]?.key ?? GlobalKey();
+            rowKey = key;
+            _entryKeys[entryId] = _QueueEntryAnchor(
+              key: key,
+              index: index,
+              queueRevision: state.playbackQueue.revision,
+            );
+          }
           final isCurrent = index == state.currentIndex;
           final statusLabel = state.isLoading
               ? '正在加载'
@@ -478,7 +503,8 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
               widget.onReorder!(index, index - 1);
             };
           }
-          if (widget.onReorder != null && index < state.queue.length - 1) {
+          if (widget.onReorder != null &&
+              index < state.playbackQueue.length - 1) {
             semanticsActions[const CustomSemanticsAction(label: '下移')] = () {
               widget.onReorder!(index, index + 2);
             };
@@ -489,6 +515,7 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
               index: index,
               song: song,
               variant: EchoSongRowVariant.standard,
+              compact: compact,
               showAlbumMetadata:
                   widget.desktopInteraction &&
                   constraints.maxWidth >= _desktopAlbumMetadataMinWidth,
@@ -651,10 +678,11 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
     // Resolve the original stable identity after the menu closes. Queue
     // mutations may have changed row indices while the menu was open.
     final currentIndex = widget.playerState.queueEntryIds.indexOf(entryId);
-    if (currentIndex < 0 || currentIndex >= widget.playerState.queue.length) {
+    if (currentIndex < 0 ||
+        currentIndex >= widget.playerState.playbackQueue.length) {
       return;
     }
-    final currentSong = widget.playerState.queue[currentIndex];
+    final currentSong = widget.playerState.playbackQueue.songAt(currentIndex);
 
     switch (menuAction) {
       case 'play':
@@ -679,7 +707,7 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
     }
   }
 
-  void _scheduleInitialPosition(BuildContext context) {
+  void _scheduleInitialPosition(BuildContext context, double? extent) {
     final currentIndex = widget.playerState.currentIndex;
     final currentEntryId = widget.playerState.currentEntryId;
     if (_positionScheduled ||
@@ -690,6 +718,24 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
     _positionScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !widget.scrollController.hasClients) {
+        _positionScheduled = false;
+        return;
+      }
+      if (extent != null) {
+        final position = widget.scrollController.position;
+        final index = widget.playerState.currentIndex;
+        if (index >= 0) {
+          final offset =
+              context.echoSpacing.xs +
+              index * extent -
+              (position.viewportDimension - extent) * 0.35;
+          position.jumpTo(
+            offset
+                .clamp(position.minScrollExtent, position.maxScrollExtent)
+                .toDouble(),
+          );
+          _positionedEntryId = widget.playerState.currentEntryId;
+        }
         _positionScheduled = false;
         return;
       }
@@ -759,7 +805,7 @@ class _PlaybackQueueContentState extends State<PlaybackQueueContent> {
   }
 
   void _scheduleEntryKeyCleanup() {
-    if (_entryKeyCleanupScheduled) return;
+    if (_entryKeys.isEmpty || _entryKeyCleanupScheduled) return;
     _entryKeyCleanupScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _entryKeyCleanupScheduled = false;

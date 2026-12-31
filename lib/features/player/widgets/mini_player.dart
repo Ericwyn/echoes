@@ -12,6 +12,7 @@ import '../../../providers/player_provider.dart';
 import '../../../widgets/cover_art_image.dart';
 import '../pages/full_player_page.dart';
 import 'play_queue_sheet.dart';
+import 'playback_progress.dart';
 import 'player_hero_helpers.dart';
 import 'player_track_identity.dart';
 import 'song_options_sheet.dart';
@@ -28,9 +29,7 @@ class MiniPlayer extends ConsumerWidget {
     final snapshot = ref.watch(
       playerProvider.select(
         (state) => (
-          currentSong: state.currentSong,
-          queue: state.queue,
-          currentIndex: state.currentIndex,
+          playbackQueue: state.playbackQueue,
           isPlaying: state.isPlaying,
           processingState: state.processingState,
           isSeeking: state.isSeeking,
@@ -42,9 +41,7 @@ class MiniPlayer extends ConsumerWidget {
       ),
     );
     final playerState = PlayerState(
-      currentSong: snapshot.currentSong,
-      queue: snapshot.queue,
-      currentIndex: snapshot.currentIndex,
+      playbackQueue: snapshot.playbackQueue,
       isPlaying: snapshot.isPlaying,
       processingState: snapshot.processingState,
       isSeeking: snapshot.isSeeking,
@@ -358,20 +355,9 @@ class _MiniPlayerViewState extends State<MiniPlayerView> {
   }
 
   Song? _adjacentSong(PlayerState state, int offset) {
-    if (state.queue.isEmpty) return null;
-    if (state.queue.length == 1) return state.queue.first;
-
-    final queueLength = state.queue.length;
-    final currentIndex = state.currentIndex;
-    final normalizedCurrentIndex =
-        currentIndex >= 0 && currentIndex < queueLength
-        ? currentIndex
-        : state.queue.indexWhere((song) => song.id == state.currentSong?.id);
-    final safeCurrentIndex = normalizedCurrentIndex >= 0
-        ? normalizedCurrentIndex
-        : 0;
-    final targetIndex = (safeCurrentIndex + offset + queueLength) % queueLength;
-    return state.queue[targetIndex];
+    final queue = state.playbackQueue;
+    if (queue.isEmpty || queue.currentIndex < 0) return null;
+    return queue.songAt((queue.currentIndex + offset) % queue.length);
   }
 
   @override
@@ -601,10 +587,10 @@ class _ProviderMiniPlayerProgress extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final progress = ref.watch(
-      playerProvider.select(
-        (state) => (position: state.position, duration: state.duration),
-      ),
+    final progress = watchPlaybackProgress(
+      context,
+      ref,
+      (state) => (position: state.position, duration: state.duration),
     );
     return _MiniPlayerProgressSurface(
       position: progress.position,

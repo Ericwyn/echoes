@@ -10,12 +10,34 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '../../../core/design/echo_design.dart';
 import '../../../data/models/structured_lyrics.dart';
 import '../../../providers/player_provider.dart';
+import 'playback_progress.dart';
 
 class _LyricsRenderParts {
   const _LyricsRenderParts(this.primary, [this.secondary]);
 
   final String primary;
   final String? secondary;
+}
+
+int _findCurrentLineIndex(StructuredLyrics lyrics, int currentMs) {
+  final lines = lyrics.lines;
+  if (!lyrics.synced || lines.isEmpty) return 0;
+
+  final offset = lyrics.offsetMs;
+  var low = 0;
+  var high = lines.length - 1;
+  var result = 0;
+  while (low <= high) {
+    final middle = (low + high) >> 1;
+    final start = (lines[middle].startMs ?? 0) + offset;
+    if (currentMs >= start) {
+      result = middle;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return result;
 }
 
 class SyncedLyricsView extends ConsumerWidget {
@@ -36,12 +58,17 @@ class SyncedLyricsView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final position = ref.watch(
-      playerProvider.select((state) => state.position),
-    );
-    return SyncedLyricsSurface(
+    final lineIndex = lyrics.synced && lyrics.lines.isNotEmpty
+        ? watchPlaybackProgress(
+            context,
+            ref,
+            (state) =>
+                _findCurrentLineIndex(lyrics, state.position.inMilliseconds),
+          )
+        : 0;
+    return SyncedLyricsSurface._atLine(
       lyrics: lyrics,
-      position: position,
+      lineIndex: lineIndex,
       activePrimaryColor: activePrimaryColor,
       activeSecondaryColor: activeSecondaryColor,
       inactivePrimaryColor: inactivePrimaryColor,
@@ -54,10 +81,20 @@ class SyncedLyricsView extends ConsumerWidget {
 /// Provider-free lyric surface for deterministic position and motion tests.
 @visibleForTesting
 class SyncedLyricsSurface extends StatefulWidget {
-  const SyncedLyricsSurface({
+  SyncedLyricsSurface({
     super.key,
     required this.lyrics,
-    required this.position,
+    required Duration position,
+    required this.onSeek,
+    this.activePrimaryColor,
+    this.activeSecondaryColor,
+    this.inactivePrimaryColor,
+    this.inactiveSecondaryColor,
+  }) : lineIndex = _findCurrentLineIndex(lyrics, position.inMilliseconds);
+
+  const SyncedLyricsSurface._atLine({
+    required this.lyrics,
+    required this.lineIndex,
     required this.onSeek,
     this.activePrimaryColor,
     this.activeSecondaryColor,
@@ -66,7 +103,7 @@ class SyncedLyricsSurface extends StatefulWidget {
   });
 
   final StructuredLyrics lyrics;
-  final Duration position;
+  final int lineIndex;
   final Future<void> Function(Duration target) onSeek;
   final Color? activePrimaryColor;
   final Color? activeSecondaryColor;
@@ -95,15 +132,75 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
   final ItemScrollController _itemScrollController = ItemScrollController();
   final ItemPositionsListener _itemPositionsListener =
       ItemPositionsListener.create();
+  final _parts = <int, _LyricsRenderParts>{};
+  final _strengths = <int, ValueNotifier<double>>{};
+  Set<int> _softened = {};
   int _currentIndex = -1;
   bool _hasInitialAutoPositioned = false;
   bool _isUserScrolling = false;
   Timer? _userScrollTimer;
 
   @override
+  void initState() {
+    super.initState();
+    _itemPositionsListener.itemPositions.addListener(_updateEdges);
+  }
+
+  void _clearLines() {
+    _parts.clear();
+    for (final strength in _strengths.values) {
+      strength.dispose();
+    }
+    _strengths.clear();
+    _softened.clear();
+  }
+
+  ValueNotifier<double> _strengthFor(int index) =>
+      _strengths.putIfAbsent(index, () => ValueNotifier(0.0));
+
+  // Scan the viewport once, not once per mounted line. Only rows entering,
+  // leaving or moving inside the two fade bands need a filter update.
+  void _updateEdges() {
+    const edge = 0.15;
+    ItemPosition? first, last;
+    final candidates = <ItemPosition>[];
+    for (final p in _itemPositionsListener.itemPositions.value) {
+      if (p.itemTrailingEdge <= 0 || p.itemLeadingEdge >= 1) continue;
+      if (first == null || p.index < first.index) first = p;
+      if (last == null || p.index > last.index) last = p;
+      final center = (p.itemLeadingEdge + p.itemTrailingEdge) / 2;
+      if (center < edge || center > 1 - edge) candidates.add(p);
+    }
+    final next = <int>{};
+    final count = widget.lyrics.lines.length;
+    if (count > 1 && first != null && last != null) {
+      final above = first.index > 0 || first.itemLeadingEdge < -0.001;
+      final below = last.index < count - 1 || last.itemTrailingEdge > 1.001;
+      for (final p in candidates) {
+        final center = (p.itemLeadingEdge + p.itemTrailingEdge) / 2;
+        if (center < edge ? !above : !below) continue;
+        final distance = center < edge ? center : 1 - center;
+        final t = (1 - distance / edge).clamp(0.0, 1.0);
+        next.add(p.index);
+        _strengthFor(p.index).value = t * t * t;
+      }
+    }
+    for (final index in _softened) {
+      if (!next.contains(index)) _strengthFor(index).value = 0;
+    }
+    _softened = next;
+  }
+
+  _LyricsRenderParts _partsAt(int index) => _parts.putIfAbsent(
+    index,
+    () => _splitBilingualLine(widget.lyrics.lines[index].value),
+  );
+
+  @override
   void didUpdateWidget(covariant SyncedLyricsSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.lyrics != widget.lyrics) {
+      _clearLines();
       _currentIndex = -1;
       _hasInitialAutoPositioned = false;
       _isUserScrolling = false;
@@ -113,13 +210,15 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
 
   @override
   void dispose() {
+    _itemPositionsListener.itemPositions.removeListener(_updateEdges);
+    _clearLines();
     _userScrollTimer?.cancel();
     super.dispose();
   }
 
   double _alignmentForIndex(int index) {
     if (index < 0 || index >= widget.lyrics.lines.length) return 0.47;
-    final parts = _splitBilingualLine(widget.lyrics.lines[index].value);
+    final parts = _partsAt(index);
     return parts.secondary?.isNotEmpty == true ? 0.44 : 0.47;
   }
 
@@ -148,27 +247,6 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
     } catch (_) {
       // The list may be between attachment frames while lyrics are replaced.
     }
-  }
-
-  int _findCurrentLineIndex(int currentMs) {
-    final lines = widget.lyrics.lines;
-    if (!widget.lyrics.synced || lines.isEmpty) return 0;
-
-    final offset = widget.lyrics.offsetMs;
-    var low = 0;
-    var high = lines.length - 1;
-    var result = 0;
-    while (low <= high) {
-      final middle = (low + high) >> 1;
-      final start = (lines[middle].startMs ?? 0) + offset;
-      if (currentMs >= start) {
-        result = middle;
-        low = middle + 1;
-      } else {
-        high = middle - 1;
-      }
-    }
-    return result;
   }
 
   _LyricsRenderParts _splitBilingualLine(String raw) {
@@ -218,7 +296,7 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
       context,
       context.echoMotion.state,
     );
-    final newIndex = _findCurrentLineIndex(widget.position.inMilliseconds);
+    final newIndex = widget.lineIndex;
     final initialIndex = newIndex.clamp(0, lines.length - 1).toInt();
 
     if (newIndex != _currentIndex) {
@@ -269,7 +347,7 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
           itemBuilder: (context, index) {
             final line = lines[index];
             final isCurrent = widget.lyrics.synced && index == newIndex;
-            final parts = _splitBilingualLine(line.value);
+            final parts = _partsAt(index);
             final secondary = parts.secondary;
             final hasVisibleLyrics = _hasVisibleLyricsCharacters(line.value);
             final canSeek = widget.lyrics.synced && line.startMs != null;
@@ -293,8 +371,7 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
               secondary: secondary,
               isCurrent: isCurrent,
               showIndicator: isCurrent && hasVisibleLyrics,
-              itemPositions: _itemPositionsListener.itemPositions,
-              itemCount: lines.length,
+              strength: _strengthFor(index),
               duration: stateDuration,
               activePrimaryColor: activePrimaryColor,
               activeSecondaryColor: activeSecondaryColor,
@@ -340,69 +417,22 @@ class _SyncedLyricsSurfaceState extends State<SyncedLyricsSurface> {
 class _LyricsTextEdgeEffect extends StatelessWidget {
   const _LyricsTextEdgeEffect({
     required this.index,
-    required this.itemCount,
-    required this.itemPositions,
+    required this.strength,
     required this.child,
   });
 
-  static const double _edgeExtent = 0.15;
   static const double _maximumSigma = 2.4;
-  static const double _terminalOpacity = 0;
-
   final int index;
-  final int itemCount;
-  final ValueListenable<Iterable<ItemPosition>> itemPositions;
+  final ValueListenable<double> strength;
   final Widget child;
-
-  double _resolveStrength(Iterable<ItemPosition> positions) {
-    ItemPosition? current;
-    ItemPosition? first;
-    ItemPosition? last;
-
-    for (final position in positions) {
-      final visible =
-          position.itemTrailingEdge > 0 && position.itemLeadingEdge < 1;
-      if (!visible) continue;
-      if (position.index == index) current = position;
-      if (first == null || position.index < first.index) first = position;
-      if (last == null || position.index > last.index) last = position;
-    }
-
-    if (current == null || first == null || last == null || itemCount <= 1) {
-      return 0;
-    }
-
-    final hasContentAbove = first.index > 0 || first.itemLeadingEdge < -0.001;
-    final hasContentBelow =
-        last.index < itemCount - 1 || last.itemTrailingEdge > 1.001;
-    final center = (current.itemLeadingEdge + current.itemTrailingEdge) / 2;
-    var topStrength = 0.0;
-    var bottomStrength = 0.0;
-
-    if (hasContentAbove && center < _edgeExtent) {
-      topStrength = ((_edgeExtent - center) / _edgeExtent).clamp(0.0, 1.0);
-    }
-    if (hasContentBelow && center > 1 - _edgeExtent) {
-      bottomStrength = ((center - (1 - _edgeExtent)) / _edgeExtent).clamp(
-        0.0,
-        1.0,
-      );
-    }
-
-    final strength = topStrength > bottomStrength
-        ? topStrength
-        : bottomStrength;
-    return strength * strength * strength;
-  }
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<Iterable<ItemPosition>>(
-      valueListenable: itemPositions,
+    return ValueListenableBuilder<double>(
+      valueListenable: strength,
       child: child,
-      builder: (context, positions, child) {
-        final strength = _resolveStrength(positions);
-        final opacity = 1 - (1 - _terminalOpacity) * strength;
+      builder: (context, strength, child) {
+        final opacity = 1 - strength;
         final content = child!;
         return Opacity(
           key: ValueKey<String>('lyrics-text-softening-$index'),
@@ -431,8 +461,7 @@ class _SyncedLyricLineContent extends StatelessWidget {
     required this.secondary,
     required this.isCurrent,
     required this.showIndicator,
-    required this.itemPositions,
-    required this.itemCount,
+    required this.strength,
     required this.duration,
     required this.activePrimaryColor,
     required this.activeSecondaryColor,
@@ -445,8 +474,7 @@ class _SyncedLyricLineContent extends StatelessWidget {
   final String? secondary;
   final bool isCurrent;
   final bool showIndicator;
-  final ValueListenable<Iterable<ItemPosition>> itemPositions;
-  final int itemCount;
+  final ValueListenable<double> strength;
   final Duration duration;
   final Color activePrimaryColor;
   final Color activeSecondaryColor;
@@ -510,8 +538,7 @@ class _SyncedLyricLineContent extends StatelessWidget {
             Expanded(
               child: _LyricsTextEdgeEffect(
                 index: index,
-                itemCount: itemCount,
-                itemPositions: itemPositions,
+                strength: strength,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,

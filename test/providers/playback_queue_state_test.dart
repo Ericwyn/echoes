@@ -24,6 +24,32 @@ void main() {
     expect(queue.removeAt(0).songs.single.id, 'A');
   });
 
+  test(
+    'cursor changes share immutable queue data without merging duplicates',
+    () {
+      final queue = PlaybackQueueState.fromSongs(
+        [song('A'), song('A'), song('B')],
+        currentIndex: 0,
+        idFactory: makeId,
+      );
+      final songs = queue.songs;
+      final next = queue.selectIndex(1);
+      expect(next.entries, same(queue.entries));
+      expect(next.playOrder, same(queue.playOrder));
+      expect(next.baseOrder, same(queue.baseOrder));
+      expect(next.songs, same(songs));
+      expect(next.currentIndex, 1);
+      expect(queue.currentIndex, 0);
+      expect(next.selectEntry('entry-2').currentIndex, 2);
+      expect(next.selectIndex(99).currentIndex, -1);
+      expect(next.selectEntry('missing').currentSong, isNull);
+      final updated = next.updateEntrySong('entry-1', song('Changed'));
+      expect(updated.songs[1].id, 'Changed');
+      expect(next.songs[1].id, 'A');
+      expect(() => next.songs.clear(), throwsUnsupportedError);
+    },
+  );
+
   test('shuffle keeps prefix and current entry fixed', () {
     final queue = PlaybackQueueState.fromSongs(
       <Song>[for (final id in 'ABCDEFG'.split('')) song(id)],
@@ -126,6 +152,8 @@ void main() {
 
       final restored = PlaybackQueueState.fromJson(json)!;
       expect(restored.entries.length, 3);
+      expect(restored.playOrder, ['entry-2', 'entry-0', 'entry-1']);
+      expect(restored.baseOrder, ['entry-1', 'entry-0', 'entry-2']);
       expect(restored.baseOrder.toSet(), queue.baseOrder.toSet());
       expect(restored.playOrder.toSet(), queue.playOrder.toSet());
       expect(restored.currentEntryId, queue.currentEntryId);
