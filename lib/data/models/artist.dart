@@ -21,7 +21,11 @@ class Artist {
       name: json['name'] as String,
       coverArt: json['coverArt'] as String?,
       albumCount: json['albumCount'] as int?,
-      starred: json['starred'] != null,
+      // Subsonic returns a timestamp; the local metadata cache stores a bool.
+      starred: switch (json['starred']) {
+        bool value => value,
+        _ => json['starred'] != null,
+      },
     );
   }
 

@@ -44,7 +44,11 @@ class Album {
           : null,
       year: json['year'] as int?,
       genre: json['genre'] as String?,
-      starred: json['starred'] != null,
+      // Subsonic returns a timestamp; the local metadata cache stores a bool.
+      starred: switch (json['starred']) {
+        bool value => value,
+        _ => json['starred'] != null,
+      },
     );
   }
 

@@ -2,33 +2,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:echoes/data/models/album.dart';
 
 void main() {
-  // -------------------------------------------------------------------------
-  // Test fixtures
-  // -------------------------------------------------------------------------
-
   Map<String, dynamic> fullJson() => {
-        'id': 'album-1',
-        'name': 'Test Album',
-        'artist': 'Test Artist',
-        'artistId': 'artist-1',
-        'coverArt': 'cover-1',
-        'songCount': 12,
-        'duration': 3600,
-        'playCount': 100,
-        'created': '2024-06-15T12:00:00.000Z',
-        'year': 2024,
-        'genre': 'Jazz',
-        'starred': '2024-07-01T00:00:00.000Z',
-      };
+    'id': 'album-1',
+    'name': 'Test Album',
+    'artist': 'Test Artist',
+    'artistId': 'artist-1',
+    'coverArt': 'cover-1',
+    'songCount': 12,
+    'duration': 3600,
+    'playCount': 100,
+    'created': '2024-06-15T12:00:00.000Z',
+    'year': 2024,
+    'genre': 'Jazz',
+    'starred': '2024-07-01T00:00:00.000Z',
+  };
 
   Map<String, dynamic> minimalJson() => {
-        'id': 'album-min',
-        'name': 'Minimal Album',
-      };
-
-  // -------------------------------------------------------------------------
-  // fromJson
-  // -------------------------------------------------------------------------
+    'id': 'album-min',
+    'name': 'Minimal Album',
+  };
 
   group('Album.fromJson', () {
     test('parses full JSON with all fields', () {
@@ -58,59 +50,29 @@ void main() {
       expect(album.duration, 0); // defaults from ?? 0
       expect(album.starred, false);
     });
-
-    test('starred is true when starred field is non-null', () {
-      final json = minimalJson()..['starred'] = '2024-01-01';
-      expect(Album.fromJson(json).starred, true);
-    });
-
-    test('starred is false when starred field is absent', () {
-      expect(Album.fromJson(minimalJson()).starred, false);
-    });
   });
 
-  // -------------------------------------------------------------------------
-  // toJson round-trip
-  // -------------------------------------------------------------------------
-
-  group('Album.toJson', () {
-    test('round-trip: fromJson → toJson → fromJson consistent', () {
-      final original = Album.fromJson(fullJson());
-      final roundTripped = Album.fromJson(original.toJson());
-
-      expect(roundTripped.id, original.id);
-      expect(roundTripped.name, original.name);
-      expect(roundTripped.artist, original.artist);
-      expect(roundTripped.songCount, original.songCount);
-      expect(roundTripped.duration, original.duration);
-      expect(roundTripped.year, original.year);
-      expect(roundTripped.genre, original.genre);
-    });
-
-    test('toJson includes all fields', () {
-      final json = Album.fromJson(fullJson()).toJson();
-
-      expect(json['id'], 'album-1');
-      expect(json['name'], 'Test Album');
-      expect(json['songCount'], 12);
-      expect(json['duration'], 3600);
-      expect(json['year'], 2024);
-    });
+  test('Album cache preserves both starred and unstarred metadata', () {
+    for (final json in [minimalJson(), fullJson()]) {
+      final original = Album.fromJson(json);
+      final cached = original.toJson();
+      expect(cached, containsPair('starred', original.starred));
+      for (final field in json.entries) {
+        if (field.key != 'starred') {
+          expect(cached, containsPair(field.key, field.value));
+        }
+      }
+      final restored = Album.fromJson(cached);
+      expect(restored.starred, original.starred);
+      expect(restored.toJson(), cached);
+    }
   });
 
-  // -------------------------------------------------------------------------
-  // durationString
-  // -------------------------------------------------------------------------
-
-  group('Album.durationString', () {
-    test('formats correctly', () {
-      final album = Album(id: '1', name: 'A', songCount: 0, duration: 3661);
-      expect(album.durationString, '61:01');
-    });
-
-    test('formats zero duration', () {
-      final album = Album(id: '1', name: 'A', songCount: 0, duration: 0);
-      expect(album.durationString, '00:00');
-    });
+  test('Album duration keeps total minutes for long albums', () {
+    expect(Album.fromJson(minimalJson()).durationString, '00:00');
+    expect(
+      Album.fromJson({...fullJson(), 'duration': 3661}).durationString,
+      '61:01',
+    );
   });
 }
