@@ -248,6 +248,7 @@ class _DesktopArtworkPane extends StatelessWidget {
           child: AspectRatio(
             aspectRatio: 1,
             child: EchoArtwork(
+              playbackPriority: true,
               coverArtId: song.artworkReference,
               albumId: song.albumId,
               semanticLabel: '${song.title} 封面',
@@ -315,6 +316,7 @@ class _DesktopWorkspaceHeader extends StatelessWidget {
       children: <Widget>[
         if (compact) ...<Widget>[
           EchoArtwork(
+            playbackPriority: true,
             coverArtId: song.artworkReference,
             albumId: song.albumId,
             semanticLabel: '${song.title} 封面',

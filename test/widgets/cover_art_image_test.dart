@@ -100,6 +100,7 @@ void main() {
       await tester.pump();
       expect(tester.widget(finder), same(image));
       store.remember('music', 'a', other);
+      await tester.pump(); // Rebuild alias and rank the request after layout.
       await tester.pump();
       expect(
         tester.widget<CachedNetworkImage>(finder).imageUrl,

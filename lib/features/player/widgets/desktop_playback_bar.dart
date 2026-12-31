@@ -208,6 +208,7 @@ class _DesktopCurrentTrack extends StatelessWidget {
         child: Row(
           children: <Widget>[
             EchoArtwork(
+              playbackPriority: true,
               coverArtId: artworkReference,
               albumId: albumId,
               semanticLabel: '$title 封面',

@@ -824,6 +824,7 @@ class _MiniPlayerCover extends StatelessWidget {
       child: ClipRRect(
         borderRadius: context.echoRadii.detail,
         child: CoverArtImage(
+          playbackPriority: true,
           coverArtId: song.artworkReference,
           albumId: song.albumId,
           size: 48,

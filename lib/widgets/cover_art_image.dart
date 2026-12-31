@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/design/echo_design.dart';
 import '../core/services/cover_cache_policy.dart';
+import '../core/services/cover_request_scheduler.dart';
 import '../core/utils/cover_ref_security.dart';
 import '../providers/api_provider.dart';
 import '../providers/cover_cache_provider.dart';
@@ -12,6 +13,7 @@ import '../providers/library_provider.dart';
 class CoverArtImage extends ConsumerStatefulWidget {
   final String? coverArtId;
   final String? albumId;
+  final bool playbackPriority;
   final double? size;
   final int? requestSize;
   final BoxFit fit;
@@ -21,6 +23,7 @@ class CoverArtImage extends ConsumerStatefulWidget {
     super.key,
     required this.coverArtId,
     this.albumId,
+    this.playbackPriority = false,
     this.size,
     this.requestSize,
     this.fit = BoxFit.cover,
@@ -168,8 +171,18 @@ class _CoverArtImageState extends ConsumerState<CoverArtImage> {
         : pixels <= 192
         ? 192
         : requestSize;
-    return RepaintBoundary(
-      child: CachedNetworkImage(
+    final request = (libraryId, cacheKey, decodeSize);
+    return _ScheduledCover(
+      key: ValueKey(request),
+      request: request,
+      scheduler: ref.watch(coverSchedulerProvider),
+      playbackPriority: widget.playbackPriority,
+      placeholder: _buildPlaceholder(
+        context,
+        isLoading: true,
+        accessibilityLabel: loadedLabel,
+      ),
+      image: CachedNetworkImage(
         imageUrl: imageUrl,
         cacheKey: cacheKey,
         width: widget.size,
@@ -305,4 +318,123 @@ class _CoverArtImageState extends ConsumerState<CoverArtImage> {
     }
     return widget.size! * 0.5;
   }
+}
+
+class _ScheduledCover extends StatefulWidget {
+  const _ScheduledCover({
+    required super.key,
+    required this.request,
+    required this.scheduler,
+    required this.playbackPriority,
+    required this.placeholder,
+    required this.image,
+  });
+  final (String, String, int) request;
+  final CoverRequestScheduler scheduler;
+  final bool playbackPriority;
+  final Widget placeholder;
+  final CachedNetworkImage image;
+
+  @override
+  State<_ScheduledCover> createState() => _ScheduledCoverState();
+}
+
+class _ScheduledCoverState extends State<_ScheduledCover> {
+  VoidCallback? _cancel;
+  bool _started = false;
+  ScrollableState? _scrollable;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scrollable = Scrollable.maybeOf(context);
+    _syncRequest();
+  }
+
+  @override
+  void didUpdateWidget(_ScheduledCover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.scheduler != widget.scheduler) {
+      _cancel?.call();
+      _cancel = null;
+      _syncRequest();
+    }
+  }
+
+  void _syncRequest() {
+    if (_started) return;
+    if (!TickerMode.valuesOf(context).enabled) {
+      _cancel?.call();
+      _cancel = null;
+      return;
+    }
+    if (_cancel != null) return;
+    // These providers return synchronous keys. A memory hit already has a
+    // decoded image and should not flash a placeholder behind queued downloads.
+    var cached = false;
+    _provider.obtainKey(ImageConfiguration.empty).then((key) {
+      cached = PaintingBinding.instance.imageCache.statusForKey(key).keepAlive;
+    });
+    if (cached) {
+      _started = true;
+      return;
+    }
+    _cancel = widget.scheduler.enqueue(
+      key: widget.request,
+      libraryId: widget.request.$1,
+      priority: _priority,
+      show: () => setState(() {
+        _cancel = null;
+        _started = true;
+      }),
+      load: _load,
+    );
+  }
+
+  double? _priority() {
+    if (!mounted) return null;
+    if (widget.playbackPriority) return -1;
+    final scrollable = _scrollable;
+    if (scrollable == null) return 0;
+    if (Scrollable.recommendDeferredLoadingForContext(context)) return null;
+    final box = context.findRenderObject();
+    final viewport = scrollable.context.findRenderObject();
+    if (box is! RenderBox ||
+        viewport is! RenderBox ||
+        !box.hasSize ||
+        !viewport.hasSize) {
+      return 1;
+    }
+    final point = box.localToGlobal(
+      box.size.center(Offset.zero),
+      ancestor: viewport,
+    );
+    final vertical = scrollable.position.axis == Axis.vertical;
+    final size = vertical ? viewport.size.height : viewport.size.width;
+    final offset = vertical ? point.dy : point.dx;
+    return size > 0 && offset.isFinite ? (offset / size - 0.5).abs() : 1;
+  }
+
+  ImageProvider get _provider {
+    final (_, key, size) = widget.request;
+    return ResizeImage.resizeIfNeeded(
+      size,
+      size,
+      CachedNetworkImageProvider(widget.image.imageUrl, cacheKey: key),
+    );
+  }
+
+  // Hold the slot until a decoded frame or error, even if this row scrolls
+  // away. The mounted image handles errors and any album alias fallback.
+  Future<void> _load() => precacheImage(_provider, context, onError: (_, _) {});
+
+  @override
+  void dispose() {
+    _cancel?.call();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _started ? RepaintBoundary(child: widget.image) : widget.placeholder;
 }

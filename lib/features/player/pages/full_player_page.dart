@@ -164,6 +164,7 @@ class _FullPlayerPageState extends ConsumerState<FullPlayerPage>
     }
 
     return CoverArtImage(
+      playbackPriority: true,
       coverArtId: song.coverArt,
       albumId: song.albumId,
       size: size,

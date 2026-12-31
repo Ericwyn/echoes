@@ -15,6 +15,7 @@ class EchoArtwork extends StatelessWidget {
     super.key,
     required this.coverArtId,
     this.albumId,
+    this.playbackPriority = false,
     required this.semanticLabel,
     this.size,
     this.requestSize,
@@ -30,6 +31,7 @@ class EchoArtwork extends StatelessWidget {
 
   final String? coverArtId;
   final String? albumId;
+  final bool playbackPriority;
   final String semanticLabel;
 
   /// Logical square size. Required when [shape] is [EchoArtworkShape.circle].
@@ -44,6 +46,7 @@ class EchoArtwork extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget artwork = CoverArtImage(
       coverArtId: coverArtId,
+      playbackPriority: playbackPriority,
       albumId: albumId,
       size: size,
       requestSize: requestSize,
